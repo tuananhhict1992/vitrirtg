@@ -41,10 +41,9 @@ export const ALL_LINE_CODES = [...LINE_A_CODES, ...LINE_B_CODES];
 export const ALL_VEHICLE_CODES = Array.from({ length: 24 }, (_, i) => `G${String(i + 1).padStart(2, "0")}`);
 
 /**
- * 10 cặp vị trí cho phép 1 nhân viên trực cùng lúc 2 Line (và tự chập ô hiển thị khi trùng nhân viên):
- * A02-A03, A04-A05, A06-A07, A08-A09, A10-A11, B02-B03, B04-B05, B06-B07, B08-B09, B10-B11
+ * 10 cặp cùng dãy (chập dọc): A02-A03, A04-A05, A06-A07, A08-A09, A10-A11, B02-B03, B04-B05, B06-B07, B08-B09, B10-B11
  */
-export const ALLOWED_DUAL_LINE_PAIRS: ReadonlyArray<readonly [string, string]> = [
+export const ALLOWED_VERTICAL_DUAL_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ["A02", "A03"],
   ["A04", "A05"],
   ["A06", "A07"],
@@ -57,27 +56,206 @@ export const ALLOWED_DUAL_LINE_PAIRS: ReadonlyArray<readonly [string, string]> =
   ["B10", "B11"],
 ];
 
-export function getDualLinePartner(lineCode: string): string | null {
-  for (const [first, second] of ALLOWED_DUAL_LINE_PAIRS) {
-    if (lineCode === first) return second;
-    if (lineCode === second) return first;
+/**
+ * 12 cặp chéo A-B trùng số (chập ngang): A01-B01, A02-B02, ..., A12-B12
+ */
+export const ALLOWED_CROSS_DUAL_PAIRS: ReadonlyArray<readonly [string, string]> = Array.from(
+  { length: 12 },
+  (_, i) => {
+    const num = String(i + 1).padStart(2, "0");
+    return [`A${num}`, `B${num}`] as const;
   }
-  return null;
+);
+
+export const ALLOWED_DUAL_LINE_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ...ALLOWED_VERTICAL_DUAL_PAIRS,
+  ...ALLOWED_CROSS_DUAL_PAIRS,
+];
+
+export function getDualLinePartners(lineCode: string): string[] {
+  const partners: string[] = [];
+  for (const [first, second] of ALLOWED_DUAL_LINE_PAIRS) {
+    if (lineCode === first) partners.push(second);
+    else if (lineCode === second) partners.push(first);
+  }
+  return partners;
+}
+
+export function getDualLinePartner(lineCode: string): string | null {
+  return getDualLinePartners(lineCode)[0] ?? null;
+}
+
+export function isAllowedVerticalDualPair(lineA: string, lineB: string): boolean {
+  return ALLOWED_VERTICAL_DUAL_PAIRS.some(
+    ([first, second]) => (lineA === first && lineB === second) || (lineA === second && lineB === first)
+  );
+}
+
+export function isAllowedCrossDualPair(lineA: string, lineB: string): boolean {
+  return ALLOWED_CROSS_DUAL_PAIRS.some(
+    ([first, second]) => (lineA === first && lineB === second) || (lineA === second && lineB === first)
+  );
 }
 
 export function isAllowedDualLinePair(lineA: string, lineB: string): boolean {
-  return ALLOWED_DUAL_LINE_PAIRS.some(
-    ([first, second]) => (lineA === first && lineB === second) || (lineA === second && lineB === first)
-  );
+  return isAllowedVerticalDualPair(lineA, lineB) || isAllowedCrossDualPair(lineA, lineB);
+}
+
+export function getActiveMergedPartner(
+  assignments: ShiftAssignment[],
+  lineCode: string
+): { partner: ShiftAssignment; orientation: "vertical" | "horizontal" } | null {
+  const current = assignments.find((a) => a.line_code === lineCode);
+  if (!current?.staff_id || current.vehicle_status === "maintenance") return null;
+
+  for (const partnerCode of getDualLinePartners(lineCode)) {
+    const partner = assignments.find((a) => a.line_code === partnerCode);
+    if (
+      partner &&
+      partner.staff_id === current.staff_id &&
+      partner.vehicle_status !== "maintenance"
+    ) {
+      return {
+        partner,
+        orientation: isAllowedCrossDualPair(lineCode, partnerCode) ? "horizontal" : "vertical",
+      };
+    }
+  }
+  return null;
 }
 
 export type AssignmentRenderBlock =
   | { type: "single"; row: ShiftAssignment }
   | { type: "merged"; first: ShiftAssignment; second: ShiftAssignment };
 
+export type BoardGridBlock =
+  | {
+      type: "single";
+      row: ShiftAssignment;
+      colStart: 1 | 2;
+      colSpan: 1;
+      rowStart: number; // 1..12
+      rowSpan: 1;
+    }
+  | {
+      type: "merged_vertical";
+      first: ShiftAssignment;
+      second: ShiftAssignment;
+      colStart: 1 | 2;
+      colSpan: 1;
+      rowStart: number; // 1..11
+      rowSpan: 2;
+    }
+  | {
+      type: "merged_horizontal";
+      left: ShiftAssignment; // A0k
+      right: ShiftAssignment; // B0k
+      colStart: 1;
+      colSpan: 2;
+      rowStart: number; // 1..12
+      rowSpan: 1;
+    };
+
 /**
- * Groups a column's 12 line codes into visual blocks, merging any allowed pair
- * (e.g. A02-A03) whenever both lines are assigned to the same active staff member.
+ * Builds a 2-column × 12-row grid layout supporting BOTH:
+ * - Cross-column horizontal merges (A01-B01 .. A12-B12) spanning both columns on row k
+ * - Same-column vertical merges (A02-A03 .. B10-B11) spanning 2 rows within LINE A or LINE B
+ */
+export function buildBoardGridBlocks(assignments: ShiftAssignment[]): BoardGridBlock[] {
+  const map = new Map(assignments.map((a) => [a.line_code, a]));
+  const consumed = new Set<string>();
+  const blocks: BoardGridBlock[] = [];
+
+  // 1. Detect horizontal cross-column pairs (A0k === B0k) first
+  for (let rowIdx = 0; rowIdx < 12; rowIdx++) {
+    const aCode = LINE_A_CODES[rowIdx];
+    const bCode = LINE_B_CODES[rowIdx];
+    const aRow = map.get(aCode);
+    const bRow = map.get(bCode);
+
+    if (
+      aRow &&
+      bRow &&
+      Boolean(aRow.staff_id) &&
+      aRow.staff_id === bRow.staff_id &&
+      aRow.vehicle_status !== "maintenance" &&
+      bRow.vehicle_status !== "maintenance"
+    ) {
+      // Ensure this staff isn't on a 3rd line (only merge clean pairs)
+      const totalForStaff = assignments.filter(
+        (x) => x.staff_id === aRow.staff_id && x.vehicle_status !== "maintenance"
+      ).length;
+      if (totalForStaff === 2) {
+        blocks.push({
+          type: "merged_horizontal",
+          left: aRow,
+          right: bRow,
+          colStart: 1,
+          colSpan: 2,
+          rowStart: rowIdx + 1,
+          rowSpan: 1,
+        });
+        consumed.add(aCode);
+        consumed.add(bCode);
+      }
+    }
+  }
+
+  // 2. Process LINE A (col 1) and LINE B (col 2) for vertical pairs & single rows
+  const columns: Array<{ codes: string[]; colStart: 1 | 2 }> = [
+    { codes: LINE_A_CODES, colStart: 1 },
+    { codes: LINE_B_CODES, colStart: 2 },
+  ];
+
+  for (const { codes, colStart } of columns) {
+    for (let rowIdx = 0; rowIdx < codes.length; rowIdx++) {
+      const code = codes[rowIdx];
+      if (consumed.has(code)) continue;
+      const current = map.get(code);
+      if (!current) continue;
+
+      const nextCode = codes[rowIdx + 1];
+      const nextRow = nextCode && !consumed.has(nextCode) ? map.get(nextCode) : undefined;
+
+      const canMergeVertically =
+        Boolean(nextRow) &&
+        isAllowedVerticalDualPair(code, nextCode!) &&
+        Boolean(current.staff_id) &&
+        current.staff_id === nextRow!.staff_id &&
+        current.vehicle_status !== "maintenance" &&
+        nextRow!.vehicle_status !== "maintenance";
+
+      if (canMergeVertically && nextRow) {
+        blocks.push({
+          type: "merged_vertical",
+          first: current,
+          second: nextRow,
+          colStart,
+          colSpan: 1,
+          rowStart: rowIdx + 1,
+          rowSpan: 2,
+        });
+        consumed.add(code);
+        consumed.add(nextCode!);
+      } else {
+        blocks.push({
+          type: "single",
+          row: current,
+          colStart,
+          colSpan: 1,
+          rowStart: rowIdx + 1,
+          rowSpan: 1,
+        });
+        consumed.add(code);
+      }
+    }
+  }
+
+  return blocks.sort((a, b) => a.rowStart - b.rowStart || a.colStart - b.colStart);
+}
+
+/**
+ * Groups a single column's 12 line codes into visual blocks (vertical pairs only).
  */
 export function groupColumnAssignmentsForRender(
   columnCodes: string[],
@@ -96,7 +274,7 @@ export function groupColumnAssignmentsForRender(
 
     const canMergeWithNext =
       Boolean(nextRow) &&
-      isAllowedDualLinePair(code, nextCode!) &&
+      isAllowedVerticalDualPair(code, nextCode!) &&
       Boolean(current.staff_id) &&
       current.staff_id === nextRow!.staff_id &&
       current.vehicle_status !== "maintenance" &&
@@ -104,7 +282,7 @@ export function groupColumnAssignmentsForRender(
 
     if (canMergeWithNext && nextRow) {
       blocks.push({ type: "merged", first: current, second: nextRow });
-      i++; // Consume partner line
+      i++;
     } else {
       blocks.push({ type: "single", row: current });
     }
@@ -549,22 +727,20 @@ export function swapAssignmentStaff(
   const a = next[idxA];
   const b = next[idxB];
 
-  // If swapping a merged dual-line pair with another line, move the whole merged group cleanly
-  const partnerA = getDualLinePartner(lineCodeA);
-  const partnerB = getDualLinePartner(lineCodeB);
-  const partnerAIdx = partnerA ? next.findIndex((x) => x.line_code === partnerA) : -1;
-  const partnerBIdx = partnerB ? next.findIndex((x) => x.line_code === partnerB) : -1;
+  // If swapping a merged dual-line pair (vertical OR horizontal) with another line, move the whole merged group cleanly
+  const activeMergeA = getActiveMergedPartner(next, lineCodeA);
+  const activeMergeB = getActiveMergedPartner(next, lineCodeB);
+  const partnerAIdx =
+    activeMergeA && activeMergeA.partner.line_code !== lineCodeB
+      ? next.findIndex((x) => x.line_code === activeMergeA.partner.line_code)
+      : -1;
+  const partnerBIdx =
+    activeMergeB && activeMergeB.partner.line_code !== lineCodeA
+      ? next.findIndex((x) => x.line_code === activeMergeB.partner.line_code)
+      : -1;
 
-  const aIsMerged =
-    partnerAIdx !== -1 &&
-    partnerA !== lineCodeB &&
-    Boolean(a.staff_id) &&
-    next[partnerAIdx].staff_id === a.staff_id;
-  const bIsMerged =
-    partnerBIdx !== -1 &&
-    partnerB !== lineCodeA &&
-    Boolean(b.staff_id) &&
-    next[partnerBIdx].staff_id === b.staff_id;
+  const aIsMerged = partnerAIdx !== -1;
+  const bIsMerged = partnerBIdx !== -1;
 
   const payloadFromB = {
     staff_id: b.staff_id,
@@ -629,7 +805,7 @@ export function validateAssignments(assignments: ShiftAssignment[]): {
       duplicateStaffIds.add(sid);
       const name = assignments.find((a) => a.staff_id === sid)?.staff_name ?? sid;
       errors.push(
-        `Trùng nhân sự: ${name} đang xếp ở ${lines.join(", ")} (chỉ cho phép chập 2 line cùng cặp A02–A03, A04–A05, A06–A07, A08–A09, A10–A11, B02–B03, B04–B05, B06–B07, B08–B09, B10–B11).`
+        `Trùng nhân sự: ${name} đang xếp ở ${lines.join(", ")} (chỉ cho phép chập cặp dọc A02–A03..B10–B11 hoặc cặp ngang A–B trùng số như A01–B01..A12–B12).`
       );
     }
   }
