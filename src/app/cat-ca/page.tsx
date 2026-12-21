@@ -16,10 +16,12 @@ import {
   Download,
   Edit3,
   History,
+  Link2,
   Lock,
   Moon,
   Sparkles,
   Sun,
+  Unlink2,
   UserCheck,
   UserPlus,
   UserX,
@@ -33,6 +35,8 @@ import {
   generateFairAssignments,
   getActiveDutyRoster,
   getDefaultPeriodType,
+  getDualLinePartner,
+  groupColumnAssignmentsForRender,
   LINE_A_CODES,
   LINE_B_CODES,
   PERIOD_LABELS,
@@ -269,9 +273,18 @@ function ShiftWizardContent() {
 
   function handleChangeLineStaff(lineCode: string, newStaffId: string | null) {
     const foundStaff = staff.find((s) => s.id === newStaffId) ?? null;
-    setAssignments((prev) =>
-      prev.map((a) => {
-        if (a.line_code !== lineCode) return a;
+    setAssignments((prev) => {
+      const current = prev.find((a) => a.line_code === lineCode);
+      const partnerCode = getDualLinePartner(lineCode);
+      const partner = partnerCode ? prev.find((a) => a.line_code === partnerCode) : null;
+      const wasMergedWithPartner = Boolean(
+        current?.staff_id && partner?.staff_id === current.staff_id
+      );
+
+      return prev.map((a) => {
+        if (a.line_code !== lineCode && !(wasMergedWithPartner && a.line_code === partnerCode)) {
+          return a;
+        }
         if (!foundStaff) {
           return {
             ...a,
@@ -291,20 +304,76 @@ function ShiftWizardContent() {
           transfer_team_code: isOtherTeam ? foundStaff.team_code : null,
           is_locked_default: false,
         };
-      })
-    );
+      });
+    });
   }
 
   function handleSetTransferTeamBadge(lineCode: string, badgeTeam: TeamCode | null) {
+    setAssignments((prev) => {
+      const target = prev.find((a) => a.line_code === lineCode);
+      const partnerCode = getDualLinePartner(lineCode);
+      const partner = partnerCode ? prev.find((a) => a.line_code === partnerCode) : null;
+      const syncPartner = Boolean(target?.staff_id && partner?.staff_id === target.staff_id);
+
+      return prev.map((a) => {
+        if (a.line_code === lineCode || (syncPartner && a.line_code === partnerCode)) {
+          return {
+            ...a,
+            is_transferred: Boolean(badgeTeam),
+            transfer_team_code: badgeTeam,
+          };
+        }
+        return a;
+      });
+    });
+  }
+
+  function handleMergeDualLinePair(sourceLineCode: string, partnerLineCode: string) {
+    const source = assignments.find((a) => a.line_code === sourceLineCode);
+    if (!source?.staff_id) return;
     setAssignments((prev) =>
       prev.map((a) =>
-        a.line_code === lineCode
+        a.line_code === partnerLineCode
           ? {
               ...a,
-              is_transferred: Boolean(badgeTeam),
-              transfer_team_code: badgeTeam,
+              staff_id: source.staff_id,
+              staff_name: source.staff_name,
+              is_transferred: source.is_transferred,
+              transfer_team_code: source.transfer_team_code ?? null,
+              is_locked_default: false,
             }
           : a
+      )
+    );
+    showToast(`Đã chập cặp ${sourceLineCode} – ${partnerLineCode} cho ${source.staff_name}.`);
+  }
+
+  function handleSplitDualLinePair(firstLineCode: string, secondLineCode: string) {
+    setAssignments((prev) =>
+      prev.map((a) =>
+        a.line_code === secondLineCode
+          ? {
+              ...a,
+              staff_id: null,
+              staff_name: "",
+              is_transferred: false,
+              transfer_team_code: null,
+              is_locked_default: false,
+            }
+          : a
+      )
+    );
+    showToast(`Đã tách cặp ${firstLineCode} – ${secondLineCode} (để trống ${secondLineCode}).`);
+  }
+
+  function handleTogglePairHighlight(firstCode: string, secondCode: string, e: React.MouseEvent) {
+    e.stopPropagation();
+    const first = assignments.find((a) => a.line_code === firstCode);
+    const second = assignments.find((a) => a.line_code === secondCode);
+    const nextVal = !(first?.is_highlighted || second?.is_highlighted);
+    setAssignments((prev) =>
+      prev.map((a) =>
+        a.line_code === firstCode || a.line_code === secondCode ? { ...a, is_highlighted: nextVal } : a
       )
     );
   }
@@ -373,7 +442,16 @@ function ShiftWizardContent() {
   const dutyCount = rosterInfo.dutyStaff.length;
   const diffCount = dutyCount - activeVehicleCount;
   const editingSlot = editingLineModal ? assignments.find((a) => a.line_code === editingLineModal) ?? null : null;
-  const assignmentMap = useMemo(() => new Map(assignments.map((a) => [a.line_code, a])), [assignments]);
+  const editingPartnerCode = editingSlot ? getDualLinePartner(editingSlot.line_code) : null;
+  const editingPartnerSlot = editingPartnerCode
+    ? assignments.find((a) => a.line_code === editingPartnerCode) ?? null
+    : null;
+  const editingIsMergedWithPartner = Boolean(
+    editingSlot?.staff_id &&
+      editingPartnerSlot?.staff_id === editingSlot.staff_id &&
+      editingSlot.vehicle_status !== "maintenance" &&
+      editingPartnerSlot?.vehicle_status !== "maintenance"
+  );
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -829,7 +907,7 @@ function ShiftWizardContent() {
               )}
             </div>
             <p className="text-xs text-slate-500 font-medium">
-              Mẹo: Chạm 2 dòng để <strong>đổi chỗ</strong> • Chạm mã Line để bật/tắt <strong>màu xanh nổi bật</strong> • Chạm bút để đổi người / huy hiệu <strong>Ca tăng cường</strong>.
+              Mẹo: Chạm 2 dòng để <strong>đổi chỗ</strong> • Xếp cùng 1 nhân sự vào cặp <strong>A02–A03, A04–A05, ..., B10–B11</strong> sẽ <strong>tự chập 2 line</strong> • Chạm mã Line để bật/tắt <strong>màu xanh</strong>.
             </p>
           </div>
 
@@ -874,9 +952,140 @@ function ShiftWizardContent() {
                   <span className="text-[11px] font-semibold text-blue-100">Chạm dòng để Tap-to-Swap</span>
                 </div>
                 <div className="p-2.5 space-y-2">
-                  {col.codes.map((code) => {
-                    const row = assignmentMap.get(code);
-                    if (!row) return null;
+                  {groupColumnAssignmentsForRender(col.codes, assignments).map((block) => {
+                    if (block.type === "merged") {
+                      const { first, second } = block;
+                      const isSelected =
+                        selectedSwapLine === first.line_code || selectedSwapLine === second.line_code;
+                      const isDupStaff = Boolean(
+                        first.staff_id && validation.duplicateStaffIds.has(first.staff_id)
+                      );
+                      const highlighted = Boolean(first.is_highlighted || second.is_highlighted);
+                      const isTransferred = Boolean(first.is_transferred || second.is_transferred);
+                      const transferTeam = first.transfer_team_code ?? second.transfer_team_code;
+
+                      return (
+                        <div
+                          key={`${first.line_code}-${second.line_code}`}
+                          onClick={() => handleTapRowForSwap(first.line_code)}
+                          className={cn(
+                            "rounded-xl border-2 p-2.5 flex items-center justify-between gap-2.5 transition-all cursor-pointer select-none",
+                            isSelected
+                              ? "border-blue-600 ring-2 ring-blue-500/40 bg-blue-50"
+                              : isDupStaff
+                              ? "border-red-500 bg-red-50"
+                              : highlighted
+                              ? "border-blue-600 bg-gradient-to-r from-[#165CC8] to-[#2478EC] text-white shadow-xs"
+                              : "border-blue-300 bg-blue-50/70 hover:bg-blue-100/70"
+                          )}
+                        >
+                          {/* Stacked 2 Lines & 2 Vehicles */}
+                          <div className="flex flex-col gap-1.5 shrink-0">
+                            {[first, second].map((item) => (
+                              <div key={item.line_code} className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleTogglePairHighlight(first.line_code, second.line_code, e)}
+                                  title="Chạm để bật/tắt màu xanh nổi bật cho cặp 2 line"
+                                  className={cn(
+                                    "h-8 w-11 shrink-0 rounded-lg text-xs font-extrabold transition-colors cursor-pointer",
+                                    highlighted
+                                      ? "bg-white/25 text-white hover:bg-white/35"
+                                      : "bg-blue-200/80 text-[#0F295C] hover:bg-blue-300/80"
+                                  )}
+                                >
+                                  {item.line_code}
+                                </button>
+                                <span className="h-8 w-11 shrink-0 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-xs font-extrabold inline-flex items-center justify-center">
+                                  {item.vehicle_code}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Merged Single Operator Name */}
+                          <div
+                            className={cn(
+                              "min-w-0 flex-1 pl-2.5 border-l-2",
+                              highlighted ? "border-white/30" : "border-blue-200"
+                            )}
+                          >
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={cn(
+                                  "text-sm font-extrabold truncate",
+                                  highlighted ? "text-white" : "text-slate-900"
+                                )}
+                              >
+                                {first.staff_name}
+                              </span>
+                            </div>
+                            <div
+                              className={cn(
+                                "mt-1 inline-flex items-center gap-1 text-[11px] font-bold",
+                                highlighted ? "text-blue-100" : "text-blue-700"
+                              )}
+                            >
+                              <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              Chập cặp {first.line_code} – {second.line_code}
+                            </div>
+                          </div>
+
+                          {/* Right Controls: Team badge + Split + Edit */}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {isTransferred && (
+                              <span
+                                className={cn(
+                                  "rounded-full px-2.5 py-0.5 text-[11px] font-extrabold border whitespace-nowrap",
+                                  highlighted
+                                    ? "bg-white text-purple-700 border-white"
+                                    : "bg-purple-100 text-purple-800 border-purple-200"
+                                )}
+                              >
+                                {transferTeam ? TEAM_LABELS[transferTeam] : "Ca khác"}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSplitDualLinePair(first.line_code, second.line_code);
+                              }}
+                              title={`Tách cặp ${first.line_code} – ${second.line_code}`}
+                              aria-label={`Tách cặp ${first.line_code} và ${second.line_code}`}
+                              className={cn(
+                                "h-9 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold transition-colors cursor-pointer",
+                                highlighted
+                                  ? "bg-white/15 text-white hover:bg-white/25"
+                                  : "bg-white border border-slate-300 text-slate-700 hover:bg-red-50 hover:text-red-700 hover:border-red-300"
+                              )}
+                            >
+                              <Unlink2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              Tách
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingLineModal(first.line_code);
+                              }}
+                              aria-label={`Đổi nhân sự tại ${first.line_code} – ${second.line_code}`}
+                              className={cn(
+                                "h-9 w-9 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer",
+                                highlighted
+                                  ? "bg-white/15 text-white hover:bg-white/25"
+                                  : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+                              )}
+                            >
+                              <Edit3 className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const row = block.row;
+                    const code = row.line_code;
                     const isSelected = selectedSwapLine === code;
                     const isDupStaff = Boolean(row.staff_id && validation.duplicateStaffIds.has(row.staff_id));
                     const isMaint = row.vehicle_status === "maintenance";
@@ -1268,6 +1477,48 @@ function ShiftWizardContent() {
                 ))}
               </div>
             </div>
+
+            {/* Dual-Line Pair Merge / Split Action (A02-A03, A04-A05, ..., B10-B11) */}
+            {editingPartnerCode && editingPartnerSlot && editingPartnerSlot.vehicle_status !== "maintenance" && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-2">
+                <div className="text-xs font-bold text-[#0F295C]">
+                  Chế độ trực chập cặp {editingSlot.line_code} – {editingPartnerCode}
+                </div>
+                {editingIsMergedWithPartner ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full border-red-300 text-red-700 hover:bg-red-50"
+                    onClick={() => {
+                      const [first, second] =
+                        editingSlot.line_code < editingPartnerCode
+                          ? [editingSlot.line_code, editingPartnerCode]
+                          : [editingPartnerCode, editingSlot.line_code];
+                      handleSplitDualLinePair(first, second);
+                      setEditingLineModal(null);
+                    }}
+                  >
+                    <Unlink2 className="h-4 w-4" aria-hidden="true" />
+                    Tách cặp {editingSlot.line_code} – {editingPartnerCode}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    disabled={!editingSlot.staff_id}
+                    className="w-full"
+                    onClick={() => {
+                      handleMergeDualLinePair(editingSlot.line_code, editingPartnerCode);
+                      setEditingLineModal(null);
+                    }}
+                  >
+                    <Link2 className="h-4 w-4" aria-hidden="true" />
+                    Chập cặp {editingSlot.line_code} – {editingPartnerCode} cho{" "}
+                    {editingSlot.staff_name || "nhân sự này"}
+                  </Button>
+                )}
+              </div>
+            )}
 
             <button
               type="button"

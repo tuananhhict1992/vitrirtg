@@ -40,6 +40,79 @@ export const LINE_B_CODES = Array.from({ length: 12 }, (_, i) => `B${String(i + 
 export const ALL_LINE_CODES = [...LINE_A_CODES, ...LINE_B_CODES];
 export const ALL_VEHICLE_CODES = Array.from({ length: 24 }, (_, i) => `G${String(i + 1).padStart(2, "0")}`);
 
+/**
+ * 10 cặp vị trí cho phép 1 nhân viên trực cùng lúc 2 Line (và tự chập ô hiển thị khi trùng nhân viên):
+ * A02-A03, A04-A05, A06-A07, A08-A09, A10-A11, B02-B03, B04-B05, B06-B07, B08-B09, B10-B11
+ */
+export const ALLOWED_DUAL_LINE_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ["A02", "A03"],
+  ["A04", "A05"],
+  ["A06", "A07"],
+  ["A08", "A09"],
+  ["A10", "A11"],
+  ["B02", "B03"],
+  ["B04", "B05"],
+  ["B06", "B07"],
+  ["B08", "B09"],
+  ["B10", "B11"],
+];
+
+export function getDualLinePartner(lineCode: string): string | null {
+  for (const [first, second] of ALLOWED_DUAL_LINE_PAIRS) {
+    if (lineCode === first) return second;
+    if (lineCode === second) return first;
+  }
+  return null;
+}
+
+export function isAllowedDualLinePair(lineA: string, lineB: string): boolean {
+  return ALLOWED_DUAL_LINE_PAIRS.some(
+    ([first, second]) => (lineA === first && lineB === second) || (lineA === second && lineB === first)
+  );
+}
+
+export type AssignmentRenderBlock =
+  | { type: "single"; row: ShiftAssignment }
+  | { type: "merged"; first: ShiftAssignment; second: ShiftAssignment };
+
+/**
+ * Groups a column's 12 line codes into visual blocks, merging any allowed pair
+ * (e.g. A02-A03) whenever both lines are assigned to the same active staff member.
+ */
+export function groupColumnAssignmentsForRender(
+  columnCodes: string[],
+  assignments: ShiftAssignment[]
+): AssignmentRenderBlock[] {
+  const map = new Map(assignments.map((a) => [a.line_code, a]));
+  const blocks: AssignmentRenderBlock[] = [];
+
+  for (let i = 0; i < columnCodes.length; i++) {
+    const code = columnCodes[i];
+    const current = map.get(code);
+    if (!current) continue;
+
+    const nextCode = columnCodes[i + 1];
+    const nextRow = nextCode ? map.get(nextCode) : undefined;
+
+    const canMergeWithNext =
+      Boolean(nextRow) &&
+      isAllowedDualLinePair(code, nextCode!) &&
+      Boolean(current.staff_id) &&
+      current.staff_id === nextRow!.staff_id &&
+      current.vehicle_status !== "maintenance" &&
+      nextRow!.vehicle_status !== "maintenance";
+
+    if (canMergeWithNext && nextRow) {
+      blocks.push({ type: "merged", first: current, second: nextRow });
+      i++; // Consume partner line
+    } else {
+      blocks.push({ type: "single", row: current });
+    }
+  }
+
+  return blocks;
+}
+
 export const QUICK_SHIFT_NOTES = [
   "Tình hình sản xuất điều chỉnh lúc sau",
   "Đổi ca bàn giao đúng giờ, kiểm tra an toàn trước vận hành",
@@ -476,22 +549,48 @@ export function swapAssignmentStaff(
   const a = next[idxA];
   const b = next[idxB];
 
-  next[idxA] = {
-    ...a,
+  // If swapping a merged dual-line pair with another line, move the whole merged group cleanly
+  const partnerA = getDualLinePartner(lineCodeA);
+  const partnerB = getDualLinePartner(lineCodeB);
+  const partnerAIdx = partnerA ? next.findIndex((x) => x.line_code === partnerA) : -1;
+  const partnerBIdx = partnerB ? next.findIndex((x) => x.line_code === partnerB) : -1;
+
+  const aIsMerged =
+    partnerAIdx !== -1 &&
+    partnerA !== lineCodeB &&
+    Boolean(a.staff_id) &&
+    next[partnerAIdx].staff_id === a.staff_id;
+  const bIsMerged =
+    partnerBIdx !== -1 &&
+    partnerB !== lineCodeA &&
+    Boolean(b.staff_id) &&
+    next[partnerBIdx].staff_id === b.staff_id;
+
+  const payloadFromB = {
     staff_id: b.staff_id,
     staff_name: b.staff_name,
     is_transferred: b.is_transferred,
     transfer_team_code: b.transfer_team_code ?? null,
     is_locked_default: false,
   };
-  next[idxB] = {
-    ...b,
+  const payloadFromA = {
     staff_id: a.staff_id,
     staff_name: a.staff_name,
     is_transferred: a.is_transferred,
     transfer_team_code: a.transfer_team_code ?? null,
     is_locked_default: false,
   };
+
+  next[idxA] = { ...a, ...payloadFromB };
+  if (aIsMerged) {
+    next[partnerAIdx] = { ...next[partnerAIdx], ...payloadFromB };
+  }
+
+  next[idxB] = { ...b, ...payloadFromA };
+  if (bIsMerged) {
+    next[partnerBIdx] = { ...next[partnerBIdx], ...payloadFromA };
+  }
+
   return next;
 }
 
@@ -499,14 +598,17 @@ export function validateAssignments(assignments: ShiftAssignment[]): {
   valid: boolean;
   duplicateStaffIds: Set<string>;
   duplicateVehicles: Set<string>;
+  mergedPairs: Array<[string, string]>;
   errors: string[];
 } {
-  const staffCounts = new Map<string, number>();
+  const staffLines = new Map<string, string[]>();
   const vehicleCounts = new Map<string, number>();
 
   for (const a of assignments) {
-    if (a.staff_id) {
-      staffCounts.set(a.staff_id, (staffCounts.get(a.staff_id) ?? 0) + 1);
+    if (a.staff_id && a.vehicle_status !== "maintenance") {
+      const list = staffLines.get(a.staff_id) ?? [];
+      list.push(a.line_code);
+      staffLines.set(a.staff_id, list);
     }
     if (a.vehicle_code) {
       vehicleCounts.set(a.vehicle_code, (vehicleCounts.get(a.vehicle_code) ?? 0) + 1);
@@ -515,13 +617,20 @@ export function validateAssignments(assignments: ShiftAssignment[]): {
 
   const duplicateStaffIds = new Set<string>();
   const duplicateVehicles = new Set<string>();
+  const mergedPairs: Array<[string, string]> = [];
   const errors: string[] = [];
 
-  for (const [sid, count] of staffCounts.entries()) {
-    if (count > 1) {
+  for (const [sid, lines] of staffLines.entries()) {
+    if (lines.length === 2 && isAllowedDualLinePair(lines[0], lines[1])) {
+      mergedPairs.push([lines[0], lines[1]]);
+      continue;
+    }
+    if (lines.length > 1) {
       duplicateStaffIds.add(sid);
       const name = assignments.find((a) => a.staff_id === sid)?.staff_name ?? sid;
-      errors.push(`Trùng nhân sự: ${name} đang được xếp ở ${count} vị trí.`);
+      errors.push(
+        `Trùng nhân sự: ${name} đang xếp ở ${lines.join(", ")} (chỉ cho phép chập 2 line cùng cặp A02–A03, A04–A05, A06–A07, A08–A09, A10–A11, B02–B03, B04–B05, B06–B07, B08–B09, B10–B11).`
+      );
     }
   }
 
@@ -536,6 +645,7 @@ export function validateAssignments(assignments: ShiftAssignment[]): {
     valid: errors.length === 0,
     duplicateStaffIds,
     duplicateVehicles,
+    mergedPairs,
     errors,
   };
 }

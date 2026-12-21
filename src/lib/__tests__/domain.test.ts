@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   aggregateProductivityForMonths,
+  ALLOWED_DUAL_LINE_PAIRS,
   applyProductivityMerge,
   buildProductivityMergePreview,
   generateFairAssignments,
   getActiveDutyRoster,
   getDefaultPeriodType,
   getFiscalMonthsForPeriod,
+  groupColumnAssignmentsForRender,
+  isAllowedDualLinePair,
+  LINE_A_CODES,
+  LINE_B_CODES,
   matchStaffByName,
   swapAssignmentStaff,
   validateAssignments,
@@ -349,5 +354,76 @@ describe("5. Định dạng Ghi chú Ca (giữ xuống dòng, đậm/nhạt & ch
     assert.equal(cleaned.includes("<br>"), true);
     assert.equal(cleaned.includes("<script>"), false);
     assert.equal(extractPlainTextFromNote(cleaned), "Lưu ý: Dòng 1\nChữ nhạt dòng 2");
+  });
+});
+
+describe("6. Chập cặp 2 line cho 1 nhân viên (A02-A03..A10-A11, B02-B03..B10-B11)", () => {
+  it("Cho phép đúng 10 cặp hợp lệ và chặn các cặp sai (A01-A02, A03-A04, B11-B12, 3 line)", () => {
+    assert.equal(ALLOWED_DUAL_LINE_PAIRS.length, 10);
+    for (const [first, second] of ALLOWED_DUAL_LINE_PAIRS) {
+      assert.equal(isAllowedDualLinePair(first, second), true);
+      assert.equal(isAllowedDualLinePair(second, first), true);
+    }
+
+    assert.equal(isAllowedDualLinePair("A01", "A02"), false);
+    assert.equal(isAllowedDualLinePair("A03", "A04"), false);
+    assert.equal(isAllowedDualLinePair("A11", "A12"), false);
+    assert.equal(isAllowedDualLinePair("B01", "B02"), false);
+    assert.equal(isAllowedDualLinePair("B11", "B12"), false);
+    assert.equal(isAllowedDualLinePair("A02", "B02"), false);
+  });
+
+  it("Xếp cùng 1 nhân viên vào cặp A02-A03 và B10-B11 -> hợp lệ và tự động chập thành 1 khối", () => {
+    const ca1Preset = SEED_PERIOD_PRESETS.find((p) => p.team_code === "CA_1" && p.period_type === "first_half")!;
+    const roster = getActiveDutyRoster({
+      allStaff: SEED_STAFF,
+      presetStaffIds: ca1Preset.staff_ids,
+      presetLineAssignments: ca1Preset.line_assignments,
+      teamCode: "CA_1",
+      shiftDate: "2026-12-07",
+      shiftType: "day",
+      absentStaffIds: new Set(),
+      transferredStaffIds: new Set(),
+    });
+    const base = generateFairAssignments({
+      lineVehicles: SEED_LINE_VEHICLES,
+      dutyStaff: roster.dutyStaff,
+      history: [],
+      shiftDate: "2026-12-07",
+      shiftType: "day",
+    }).assignments;
+
+    const a02Staff = base.find((a) => a.line_code === "A02")!;
+    const b10Staff = base.find((a) => a.line_code === "B10")!;
+
+    const merged = base.map((a) => {
+      if (a.line_code === "A03") {
+        return { ...a, staff_id: a02Staff.staff_id, staff_name: a02Staff.staff_name };
+      }
+      if (a.line_code === "B11") {
+        return { ...a, staff_id: b10Staff.staff_id, staff_name: b10Staff.staff_name };
+      }
+      return a;
+    });
+
+    const check = validateAssignments(merged);
+    assert.equal(check.valid, true, "Cặp A02-A03 và B10-B11 phải hợp lệ");
+    assert.equal(check.mergedPairs.length, 2);
+
+    const blocksA = groupColumnAssignmentsForRender(LINE_A_CODES, merged);
+    const blocksB = groupColumnAssignmentsForRender(LINE_B_CODES, merged);
+    assert.equal(blocksA.length, 11, "LINE A từ 12 dòng chập 1 cặp còn 11 khối");
+    assert.equal(blocksB.length, 11, "LINE B từ 12 dòng chập 1 cặp còn 11 khối");
+
+    const mergedBlockA = blocksA.find((b) => b.type === "merged");
+    assert.ok(mergedBlockA && mergedBlockA.type === "merged");
+    assert.equal(mergedBlockA.first.line_code, "A02");
+    assert.equal(mergedBlockA.second.line_code, "A03");
+
+    // Xếp thêm người đó vào line thứ 3 (A04) phải bị báo lỗi trùng
+    const invalidThree = merged.map((a) =>
+      a.line_code === "A04" ? { ...a, staff_id: a02Staff.staff_id, staff_name: a02Staff.staff_name } : a
+    );
+    assert.equal(validateAssignments(invalidThree).valid, false);
   });
 });
