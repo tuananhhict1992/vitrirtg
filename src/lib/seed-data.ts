@@ -114,44 +114,84 @@ export const SEED_STAFF: StaffMember[] = [
   { id: "c3-24", full_name: "Nguyễn Quốc Cường", team_code: "CA_3", is_active: true, day_shift_only: false, off_weekends: false, default_line_code: null },
 ];
 
+function buildTeamPeriodLineAssignments(
+  teamStaff: StaffMember[],
+  period: "first_half" | "second_half"
+): Record<string, string> {
+  const lineACodes = Array.from({ length: 12 }, (_, i) => `A${String(i + 1).padStart(2, "0")}`);
+  const lineBCodes = Array.from({ length: 12 }, (_, i) => `B${String(i + 1).padStart(2, "0")}`);
+  const orderedLines = period === "first_half" ? [...lineACodes, ...lineBCodes] : [...lineBCodes, ...lineACodes];
+
+  const result: Record<string, string> = {};
+  const usedLines = new Set<string>();
+
+  // Keep special fixed-line staff (e.g. Lê Ngọc Cường -> B12) at their fixed line in both periods
+  for (const s of teamStaff) {
+    if (s.default_line_code) {
+      result[s.id] = s.default_line_code;
+      usedLines.add(s.default_line_code);
+    }
+  }
+
+  const remainingLines = orderedLines.filter((code) => !usedLines.has(code));
+  const remainingStaff = teamStaff.filter((s) => !result[s.id]);
+
+  remainingStaff.slice(0, remainingLines.length).forEach((s, idx) => {
+    result[s.id] = remainingLines[idx];
+  });
+
+  return result;
+}
+
+const CA1_STAFF = SEED_STAFF.filter((s) => s.team_code === "CA_1");
+const CA2_STAFF = SEED_STAFF.filter((s) => s.team_code === "CA_2");
+const CA3_STAFF = SEED_STAFF.filter((s) => s.team_code === "CA_3");
+
 export const SEED_PERIOD_PRESETS: PeriodPreset[] = [
   {
     id: "preset-ca1-first",
     team_code: "CA_1",
     period_type: "first_half",
-    staff_ids: SEED_STAFF.filter((s) => s.team_code === "CA_1").slice(0, 24).map((s) => s.id),
+    staff_ids: CA1_STAFF.slice(0, 24).map((s) => s.id),
+    line_assignments: buildTeamPeriodLineAssignments(CA1_STAFF.slice(0, 24), "first_half"),
   },
   {
     id: "preset-ca1-second",
     team_code: "CA_1",
     period_type: "second_half",
-    staff_ids: [
-      ...SEED_STAFF.filter((s) => s.team_code === "CA_1" && s.id !== "c1-24").map((s) => s.id),
-    ],
+    staff_ids: CA1_STAFF.filter((s) => s.id !== "c1-24").map((s) => s.id),
+    line_assignments: buildTeamPeriodLineAssignments(
+      CA1_STAFF.filter((s) => s.id !== "c1-24"),
+      "second_half"
+    ),
   },
   {
     id: "preset-ca2-first",
     team_code: "CA_2",
     period_type: "first_half",
-    staff_ids: SEED_STAFF.filter((s) => s.team_code === "CA_2").map((s) => s.id),
+    staff_ids: CA2_STAFF.map((s) => s.id),
+    line_assignments: buildTeamPeriodLineAssignments(CA2_STAFF, "first_half"),
   },
   {
     id: "preset-ca2-second",
     team_code: "CA_2",
     period_type: "second_half",
-    staff_ids: SEED_STAFF.filter((s) => s.team_code === "CA_2").map((s) => s.id),
+    staff_ids: CA2_STAFF.map((s) => s.id),
+    line_assignments: buildTeamPeriodLineAssignments(CA2_STAFF, "second_half"),
   },
   {
     id: "preset-ca3-first",
     team_code: "CA_3",
     period_type: "first_half",
-    staff_ids: SEED_STAFF.filter((s) => s.team_code === "CA_3").map((s) => s.id),
+    staff_ids: CA3_STAFF.map((s) => s.id),
+    line_assignments: buildTeamPeriodLineAssignments(CA3_STAFF, "first_half"),
   },
   {
     id: "preset-ca3-second",
     team_code: "CA_3",
     period_type: "second_half",
-    staff_ids: SEED_STAFF.filter((s) => s.team_code === "CA_3").map((s) => s.id),
+    staff_ids: CA3_STAFF.map((s) => s.id),
+    line_assignments: buildTeamPeriodLineAssignments(CA3_STAFF, "second_half"),
   },
 ];
 

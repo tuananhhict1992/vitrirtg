@@ -5,7 +5,7 @@ import { AppLink as Link } from "@/lib/router";
 import { toPng } from "html-to-image";
 import { CalendarCheck2, Download, Edit3, Eye, History, Moon, Plus, Sun, Trash2 } from "lucide-react";
 import { useRtgStore } from "@/context/rtg-store";
-import { formatDateDDMMYYYY, formatVietnameseFullDate, TEAM_LABELS } from "@/lib/domain";
+import { formatDateDDMMYYYY, formatVietnameseFullDate, PERIOD_LABELS, TEAM_LABELS } from "@/lib/domain";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -98,8 +98,7 @@ export default function LichSuPage() {
                         {formatVietnameseFullDate(sh.shift_date)}
                       </h2>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        Đã bố trí {assignedCount}/24 vị trí •{" "}
-                        {sh.period_type === "first_half" ? "15 ngày đầu" : "15 ngày cuối"}
+                        Đã bố trí {assignedCount}/24 vị trí • {PERIOD_LABELS[sh.period_type].full}
                       </p>
                     </div>
                   </div>

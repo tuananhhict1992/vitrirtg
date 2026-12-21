@@ -21,6 +21,7 @@ export interface PeriodPreset {
   team_code: TeamCode;
   period_type: PeriodType;
   staff_ids: string[];
+  line_assignments?: Record<string, string>; // staff_id -> line_code (VD: { "c1-01": "A01" })
   updated_at?: string;
 }
 

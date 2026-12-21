@@ -25,16 +25,20 @@ CREATE INDEX IF NOT EXISTS idx_rtg_ops_staff_team ON public.rtg_ops_staff(team_c
 CREATE UNIQUE INDEX IF NOT EXISTS idx_rtg_ops_staff_name_unique ON public.rtg_ops_staff(LOWER(TRIM(full_name)));
 
 -- ----------------------------------------------------------------------------
--- 2. Cấu hình danh sách nhân sự 15 ngày đầu tháng / 15 ngày cuối tháng
+-- 2. Cấu hình Line mặc định cho từng nhân sự theo 15 ngày đầu tháng (Line Xuất) / 15 ngày cuối tháng (Line Nhập)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.rtg_ops_period_presets (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   team_code TEXT NOT NULL CHECK (team_code IN ('CA_1', 'CA_2', 'CA_3')),
   period_type TEXT NOT NULL CHECK (period_type IN ('first_half', 'second_half')),
   staff_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  line_assignments JSONB NOT NULL DEFAULT '{}'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (team_code, period_type)
 );
+
+ALTER TABLE public.rtg_ops_period_presets
+  ADD COLUMN IF NOT EXISTS line_assignments JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 -- ----------------------------------------------------------------------------
 -- 3. Sơ đồ 24 Line (A01..A12, B01..B12) gắn với 24 phương tiện (G01..G24)

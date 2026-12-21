@@ -30,6 +30,7 @@ import {
   ALL_VEHICLE_CODES,
   LINE_A_CODES,
   LINE_B_CODES,
+  PERIOD_LABELS,
   TEAM_CODES,
   TEAM_LABELS,
 } from "@/lib/domain";
@@ -122,9 +123,9 @@ function SettingsPageContent() {
   const [importPreview, setImportPreview] = useState<Array<Omit<StaffMember, "id">> | null>(null);
   const [importing, setImporting] = useState(false);
 
-  // --- Section 2: Period presets state ---
+  // --- Section 2: Period presets state (15 ngày đầu = Line Xuất, 15 ngày cuối = Line Nhập) ---
   const [presetTeam, setPresetTeam] = useState<TeamCode>("CA_1");
-  const [presetPeriod, setPresetPeriod] = useState<PeriodType>("first_half");
+  const [presetSearch, setPresetSearch] = useState("");
 
   // --- Section 3: Vehicles state ---
   const [selectedLineForSwap, setSelectedLineForSwap] = useState<string | null>(null);
@@ -149,13 +150,28 @@ function SettingsPageContent() {
     [staff]
   );
 
-  // Current period preset staff IDs
-  const currentPresetIds = useMemo(() => {
-    const found = periodPresets.find((p) => p.team_code === presetTeam && p.period_type === presetPeriod);
-    return new Set(found?.staff_ids ?? []);
-  }, [periodPresets, presetTeam, presetPeriod]);
+  // Per-staff line assignments for first_half (Line Xuất) and second_half (Line Nhập)
+  const firstHalfPreset = useMemo(
+    () => periodPresets.find((p) => p.team_code === presetTeam && p.period_type === "first_half"),
+    [periodPresets, presetTeam]
+  );
+  const secondHalfPreset = useMemo(
+    () => periodPresets.find((p) => p.team_code === presetTeam && p.period_type === "second_half"),
+    [periodPresets, presetTeam]
+  );
 
-  const teamActiveStaff = useMemo(
+  const firstHalfLines = useMemo(() => firstHalfPreset?.line_assignments ?? {}, [firstHalfPreset]);
+  const secondHalfLines = useMemo(() => secondHalfPreset?.line_assignments ?? {}, [secondHalfPreset]);
+
+  const teamActiveStaff = useMemo(() => {
+    const q = presetSearch.trim().toLowerCase();
+    return staff
+      .filter((s) => s.team_code === presetTeam && s.is_active)
+      .filter((s) => (!q ? true : s.full_name.toLowerCase().includes(q)))
+      .sort((a, b) => a.full_name.localeCompare(b.full_name, "vi"));
+  }, [staff, presetTeam, presetSearch]);
+
+  const allTeamActiveStaff = useMemo(
     () =>
       staff
         .filter((s) => s.team_code === presetTeam && s.is_active)
@@ -268,18 +284,108 @@ function SettingsPageContent() {
     showToast("Đã lưu thông tin & quy tắc nhân sự.");
   }
 
-  async function togglePresetMember(staffId: string) {
-    const next = new Set(currentPresetIds);
-    if (next.has(staffId)) next.delete(staffId);
-    else next.add(staffId);
-    await savePeriodPreset(presetTeam, presetPeriod, Array.from(next));
+  async function handleAssignStaffPeriodLine(
+    staffId: string,
+    period: PeriodType,
+    newLineCode: string
+  ) {
+    const currentMap = { ...(period === "first_half" ? firstHalfLines : secondHalfLines) };
+    const previousLineOfStaff = currentMap[staffId] ?? "";
+
+    if (!newLineCode) {
+      delete currentMap[staffId];
+    } else {
+      // Auto-swap if another staff member in the same team & period already owns this Line
+      const existingOwnerId = Object.keys(currentMap).find(
+        (sid) => sid !== staffId && currentMap[sid] === newLineCode
+      );
+      if (existingOwnerId) {
+        if (previousLineOfStaff) {
+          currentMap[existingOwnerId] = previousLineOfStaff;
+        } else {
+          delete currentMap[existingOwnerId];
+        }
+      }
+      currentMap[staffId] = newLineCode;
+    }
+
+    const activeIds = Object.keys(currentMap);
+    await savePeriodPreset(presetTeam, period, activeIds, currentMap);
   }
 
-  async function handleQuickSelectPreset(count: number | "all") {
-    const ids =
-      count === "all" ? teamActiveStaff.map((s) => s.id) : teamActiveStaff.slice(0, count).map((s) => s.id);
-    await savePeriodPreset(presetTeam, presetPeriod, ids);
-    showToast(`Đã lưu danh sách ${ids.length} nhân sự cho ${TEAM_LABELS[presetTeam]}.`);
+  async function handleAutoAssignPeriodLines(period: PeriodType) {
+    const orderedLines =
+      period === "first_half" ? [...LINE_A_CODES, ...LINE_B_CODES] : [...LINE_B_CODES, ...LINE_A_CODES];
+    const nextMap: Record<string, string> = {};
+    const usedLines = new Set<string>();
+
+    // Keep fixed-line special staff (e.g. Lê Ngọc Cường -> B12)
+    for (const s of allTeamActiveStaff) {
+      if (s.default_line_code) {
+        nextMap[s.id] = s.default_line_code;
+        usedLines.add(s.default_line_code);
+      }
+    }
+
+    const freeLines = orderedLines.filter((code) => !usedLines.has(code));
+    const remaining = allTeamActiveStaff.filter((s) => !nextMap[s.id]);
+    remaining.slice(0, freeLines.length).forEach((s, idx) => {
+      nextMap[s.id] = freeLines[idx];
+    });
+
+    await savePeriodPreset(presetTeam, period, Object.keys(nextMap), nextMap);
+    showToast(
+      `Đã tự động gán ${Object.keys(nextMap).length} vị trí Line cho ${TEAM_LABELS[presetTeam]} (${PERIOD_LABELS[period].full}).`
+    );
+  }
+
+  async function handleMirrorFirstToSecondHalf() {
+    const nextSecond: Record<string, string> = {};
+    const usedLines = new Set<string>();
+
+    // Preserve special fixed-line staff first
+    for (const s of allTeamActiveStaff) {
+      if (s.default_line_code) {
+        nextSecond[s.id] = s.default_line_code;
+        usedLines.add(s.default_line_code);
+      }
+    }
+
+    for (const [sid, lineCode] of Object.entries(firstHalfLines)) {
+      if (nextSecond[sid]) continue;
+      // Swap Axx <-> Bxx
+      const mirrored = lineCode.startsWith("A")
+        ? `B${lineCode.slice(1)}`
+        : lineCode.startsWith("B")
+        ? `A${lineCode.slice(1)}`
+        : lineCode;
+      if (!usedLines.has(mirrored)) {
+        nextSecond[sid] = mirrored;
+        usedLines.add(mirrored);
+      }
+    }
+
+    // Fill any unplaced staff from firstHalfLines into remaining open lines
+    const remainingLines = ALL_LINE_CODES.filter((c) => !usedLines.has(c));
+    for (const sid of Object.keys(firstHalfLines)) {
+      if (nextSecond[sid]) continue;
+      const nextFree = remainingLines.shift();
+      if (nextFree) {
+        nextSecond[sid] = nextFree;
+        usedLines.add(nextFree);
+      }
+    }
+
+    await savePeriodPreset(presetTeam, "second_half", Object.keys(nextSecond), nextSecond);
+    showToast(
+      `Đã đảo Line A ↔ Line B từ 15 ngày đầu (Xuất) sang 15 ngày cuối (Nhập) cho ${TEAM_LABELS[presetTeam]}!`
+    );
+  }
+
+  async function handleClearTeamPeriodLines() {
+    await savePeriodPreset(presetTeam, "first_half", [], {});
+    await savePeriodPreset(presetTeam, "second_half", [], {});
+    showToast(`Đã xóa trắng cấu hình Line 15 ngày đầu & cuối của ${TEAM_LABELS[presetTeam]}.`);
   }
 
   async function handleTapLineForSwap(lineCode: string) {
@@ -790,122 +896,203 @@ function SettingsPageContent() {
       )}
 
       {/* =================================================================== */}
-      {/* TAB 2: CÀI ĐẶT NHÂN SỰ 15 NGÀY ĐẦU & 15 NGÀY CUỐI THÁNG             */}
+      {/* TAB 2: CÀI ĐẶT LINE MẶC ĐỊNH TỪNG NHÂN VIÊN THEO 15 NGÀY ĐẦU / CUỐI */}
       {/* =================================================================== */}
       {activeTab === "presets" && (
         <Card>
           <CardHeader className="border-b border-slate-100">
-            <CardTitle>Phân bổ nhân sự mặc định theo chu kỳ nửa tháng</CardTitle>
+            <CardTitle>Cài đặt Line mặc định cho từng nhân viên theo 15 ngày đầu & cuối tháng</CardTitle>
             <CardDescription>
-              Dữ liệu này tự động nạp vào Bước 1 & Bước 2 của phân hệ Cắt Ca khi chọn &ldquo;15 ngày đầu tháng&rdquo; hoặc &ldquo;15 ngày cuối tháng&rdquo;.
+              <strong>15 ngày đầu tháng (01–15): Trực Line Xuất</strong> •{" "}
+              <strong>15 ngày cuối tháng (16–31): Trực Line Nhập</strong>. Khi cắt ca, hệ thống sẽ tự động xếp từng nhân viên vào đúng Line mặc định của giai đoạn đang chọn (tự động hoán đổi nếu chọn trùng Line).
             </CardDescription>
           </CardHeader>
-          <CardContent className="pt-4 space-y-5">
-            {/* Team + Period selectors */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <span className="text-xs font-bold uppercase tracking-wide text-slate-500">Chọn Ca vận hành</span>
-                <div className="grid grid-cols-3 gap-2">
-                  {TEAM_CODES.map((tc) => (
-                    <button
-                      key={tc}
-                      type="button"
-                      onClick={() => setPresetTeam(tc)}
-                      className={cn(
-                        "min-h-11 rounded-xl border text-sm font-bold transition-all cursor-pointer",
-                        presetTeam === tc
-                          ? "bg-[#0F295C] text-white border-[#0F295C]"
-                          : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                      )}
-                    >
-                      {TEAM_LABELS[tc]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="text-xs font-bold uppercase tracking-wide text-slate-500">Giai đoạn trong tháng</span>
-                <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      { id: "first_half", label: "15 ngày đầu tháng (01–15)" },
-                      { id: "second_half", label: "15 ngày cuối tháng (16–31)" },
-                    ] as const
-                  ).map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setPresetPeriod(p.id)}
-                      className={cn(
-                        "min-h-11 rounded-xl border px-3 text-xs sm:text-sm font-bold transition-all cursor-pointer",
-                        presetPeriod === p.id
-                          ? "bg-blue-600 text-white border-blue-600 shadow-xs"
-                          : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                      )}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Summary & Quick actions */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-blue-50 border border-blue-200 px-4 py-3">
-              <div className="text-sm font-bold text-[#0F295C]">
-                Đang chọn: <span className="text-blue-700 text-base">{currentPresetIds.size}</span> /{" "}
-                {teamActiveStaff.length} nhân sự ({TEAM_LABELS[presetTeam]} •{" "}
-                {presetPeriod === "first_half" ? "15 ngày đầu" : "15 ngày cuối"})
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button variant="outline" size="sm" onClick={() => void handleQuickSelectPreset(15)}>
-                  Chọn nhanh 15 người đầu
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => void handleQuickSelectPreset(24)}>
-                  Chọn đủ 24 người
-                </Button>
-                <Button variant="default" size="sm" onClick={() => void handleQuickSelectPreset("all")}>
-                  Chọn tất cả
-                </Button>
-              </div>
-            </div>
-
-            {/* Staff toggle grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {teamActiveStaff.map((s) => {
-                const checked = currentPresetIds.has(s.id);
-                return (
-                  <label
-                    key={s.id}
+          <CardContent className="pt-4 space-y-4">
+            {/* Team Selector & Search */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="grid grid-cols-3 gap-2 sm:w-80">
+                {TEAM_CODES.map((tc) => (
+                  <button
+                    key={tc}
+                    type="button"
+                    onClick={() => setPresetTeam(tc)}
                     className={cn(
-                      "flex items-center justify-between gap-3 rounded-xl border p-3 cursor-pointer transition-all",
-                      checked
-                        ? "border-blue-500 bg-blue-50/70 shadow-2xs"
-                        : "border-slate-200 bg-white hover:bg-slate-50"
+                      "min-h-11 rounded-xl border text-sm font-bold transition-all cursor-pointer",
+                      presetTeam === tc
+                        ? "bg-[#0F295C] text-white border-[#0F295C] shadow-xs"
+                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                     )}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => void togglePresetMember(s.id)}
-                        className="h-5 w-5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold text-slate-900 truncate">{s.full_name}</div>
-                        {s.default_line_code && (
-                          <div className="text-[11px] font-semibold text-amber-700">
-                            Mặc định {s.default_line_code}
-                            {s.day_shift_only ? " • Chỉ Ca Ngày" : ""}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    <Badge variant={checked ? "default" : "muted"}>{checked ? "Trực" : "Nghỉ"}</Badge>
-                  </label>
-                );
-              })}
+                    {TEAM_LABELS[tc]}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative flex-1 max-w-sm">
+                <Search
+                  className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={presetSearch}
+                  onChange={(e) => setPresetSearch(e.target.value)}
+                  placeholder={`Tìm nhân sự trong ${TEAM_LABELS[presetTeam]}...`}
+                  className="w-full min-h-11 rounded-xl border border-slate-300 pl-10 pr-3.5 text-sm"
+                />
+              </div>
+            </div>
+
+            {/* Summary & Quick Automation Buttons */}
+            <div className="rounded-2xl bg-blue-50 border border-blue-200 p-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-bold text-[#0F295C]">
+                <Badge variant="default">
+                  15 ngày đầu (Line Xuất): {Object.keys(firstHalfLines).length}/24 Line
+                </Badge>
+                <Badge variant="navy">
+                  15 ngày cuối (Line Nhập): {Object.keys(secondHalfLines).length}/24 Line
+                </Badge>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleAutoAssignPeriodLines("first_half")}
+                >
+                  Tự gán 15 ngày đầu (Xuất)
+                </Button>
+                <Button
+                  variant="default"
+                  size="sm"
+                  onClick={() => void handleMirrorFirstToSecondHalf()}
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  Đảo Line A ↔ B sang 15 ngày cuối (Nhập)
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                  onClick={() => void handleClearTeamPeriodLines()}
+                >
+                  Xóa gán Line
+                </Button>
+              </div>
+            </div>
+
+            {/* Per-Staff Line Assignment Table */}
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Bảng cài đặt Line mặc định 15 ngày đầu và cuối tháng"
+              className="rtg-table-wrapper rounded-2xl border border-slate-200 max-h-[560px]"
+            >
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="bg-slate-50 text-xs font-bold uppercase tracking-wide text-slate-600">
+                    <th className="py-3 px-3 border-b border-slate-200 w-12">STT</th>
+                    <th className="py-3 px-3 border-b border-slate-200 min-w-48">Nhân viên ({TEAM_LABELS[presetTeam]})</th>
+                    <th className="py-3 px-3 border-b border-slate-200 min-w-52 bg-blue-50/70 text-[#0F295C]">
+                      15 ngày đầu (01–15) • Line Xuất
+                    </th>
+                    <th className="py-3 px-3 border-b border-slate-200 min-w-52 bg-teal-50/70 text-teal-900">
+                      15 ngày cuối (16–31) • Line Nhập
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {teamActiveStaff.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-10 text-center text-sm text-slate-500">
+                        Không có nhân sự nào trong {TEAM_LABELS[presetTeam]}.
+                      </td>
+                    </tr>
+                  ) : (
+                    teamActiveStaff.map((s, idx) => {
+                      const firstLine = firstHalfLines[s.id] ?? "";
+                      const secondLine = secondHalfLines[s.id] ?? "";
+                      return (
+                        <tr key={s.id} className="hover:bg-blue-50/30">
+                          <td className="py-2.5 px-3 text-xs font-semibold text-slate-500">{idx + 1}</td>
+                          <th className="py-2.5 px-3 font-bold text-slate-900 bg-white">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{s.full_name}</span>
+                              {s.default_line_code && (
+                                <Badge variant="warning">
+                                  Khóa {s.default_line_code}
+                                  {s.day_shift_only ? " • Ca Ngày" : ""}
+                                </Badge>
+                              )}
+                            </div>
+                          </th>
+                          <td className="py-2.5 px-3 bg-blue-50/20">
+                            <select
+                              aria-label={`Line 15 ngày đầu (Xuất) cho ${s.full_name}`}
+                              value={firstLine}
+                              onChange={(e) =>
+                                void handleAssignStaffPeriodLine(s.id, "first_half", e.target.value)
+                              }
+                              className={cn(
+                                "w-full min-h-10 rounded-xl border px-3 text-xs sm:text-sm font-bold focus:border-blue-600 focus:outline-none",
+                                firstLine
+                                  ? "border-blue-400 bg-white text-[#0F295C]"
+                                  : "border-slate-200 bg-slate-50 text-slate-500"
+                              )}
+                            >
+                              <option value="">— Dự bị / Không gán —</option>
+                              <optgroup label="LINE A (A01 – A12)">
+                                {LINE_A_CODES.map((code) => (
+                                  <option key={code} value={code}>
+                                    {code} ({lineVehicleMap.get(code)?.vehicle_code ?? ""})
+                                  </option>
+                                ))}
+                              </optgroup>
+                              <optgroup label="LINE B (B01 – B12)">
+                                {LINE_B_CODES.map((code) => (
+                                  <option key={code} value={code}>
+                                    {code} ({lineVehicleMap.get(code)?.vehicle_code ?? ""})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            </select>
+                          </td>
+                          <td className="py-2.5 px-3 bg-teal-50/20">
+                            <select
+                              aria-label={`Line 15 ngày cuối (Nhập) cho ${s.full_name}`}
+                              value={secondLine}
+                              onChange={(e) =>
+                                void handleAssignStaffPeriodLine(s.id, "second_half", e.target.value)
+                              }
+                              className={cn(
+                                "w-full min-h-10 rounded-xl border px-3 text-xs sm:text-sm font-bold focus:border-teal-600 focus:outline-none",
+                                secondLine
+                                  ? "border-teal-400 bg-white text-teal-900"
+                                  : "border-slate-200 bg-slate-50 text-slate-500"
+                              )}
+                            >
+                              <option value="">— Dự bị / Không gán —</option>
+                              <optgroup label="LINE A (A01 – A12)">
+                                {LINE_A_CODES.map((code) => (
+                                  <option key={code} value={code}>
+                                    {code} ({lineVehicleMap.get(code)?.vehicle_code ?? ""})
+                                  </option>
+                                ))}
+                              </optgroup>
+                              <optgroup label="LINE B (B01 – B12)">
+                                {LINE_B_CODES.map((code) => (
+                                  <option key={code} value={code}>
+                                    {code} ({lineVehicleMap.get(code)?.vehicle_code ?? ""})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            </select>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
           </CardContent>
         </Card>

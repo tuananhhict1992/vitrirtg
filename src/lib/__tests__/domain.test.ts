@@ -120,6 +120,61 @@ describe("1. Quy tắc nhân sự đặc thù (Lê Ngọc Cường -> Ca Ngày, 
     assert.equal(getDefaultPeriodType("2026-12-16"), "second_half");
     assert.equal(getDefaultPeriodType("2026-12-31"), "second_half");
   });
+
+  it("Xếp đúng Line mặc định của từng nhân viên theo 15 ngày đầu (Xuất) và 15 ngày cuối (Nhập)", () => {
+    const firstPreset = SEED_PERIOD_PRESETS.find((p) => p.team_code === "CA_1" && p.period_type === "first_half")!;
+    const secondPreset = SEED_PERIOD_PRESETS.find((p) => p.team_code === "CA_1" && p.period_type === "second_half")!;
+    const tuan = SEED_STAFF.find((s) => s.full_name === "Phạm Như Tuấn")!;
+
+    // 15 ngày đầu (Line Xuất): Phạm Như Tuấn được gán mặc định A01
+    const firstRoster = getActiveDutyRoster({
+      allStaff: SEED_STAFF,
+      presetStaffIds: firstPreset.staff_ids,
+      presetLineAssignments: firstPreset.line_assignments,
+      teamCode: "CA_1",
+      shiftDate: "2026-12-07",
+      shiftType: "day",
+      absentStaffIds: new Set(),
+      transferredStaffIds: new Set(),
+    });
+    const firstAssign = generateFairAssignments({
+      lineVehicles: SEED_LINE_VEHICLES,
+      dutyStaff: firstRoster.dutyStaff,
+      history: [],
+      shiftDate: "2026-12-07",
+      shiftType: "day",
+      respectPeriodLines: true,
+    }).assignments;
+    assert.equal(
+      firstAssign.find((a) => a.staff_id === tuan.id)?.line_code,
+      firstPreset.line_assignments![tuan.id]
+    );
+
+    // 15 ngày cuối (Line Nhập): Phạm Như Tuấn tự động chuyển sang Line Nhập (B01)
+    const secondRoster = getActiveDutyRoster({
+      allStaff: SEED_STAFF,
+      presetStaffIds: secondPreset.staff_ids,
+      presetLineAssignments: secondPreset.line_assignments,
+      teamCode: "CA_1",
+      shiftDate: "2026-12-21",
+      shiftType: "day",
+      absentStaffIds: new Set(),
+      transferredStaffIds: new Set(),
+    });
+    const secondAssign = generateFairAssignments({
+      lineVehicles: SEED_LINE_VEHICLES,
+      dutyStaff: secondRoster.dutyStaff,
+      history: [],
+      shiftDate: "2026-12-21",
+      shiftType: "day",
+      respectPeriodLines: true,
+    }).assignments;
+    assert.equal(
+      secondAssign.find((a) => a.staff_id === tuan.id)?.line_code,
+      secondPreset.line_assignments![tuan.id]
+    );
+    assert.notEqual(firstPreset.line_assignments![tuan.id], secondPreset.line_assignments![tuan.id]);
+  });
 });
 
 describe("2. Tap-to-Swap & kiểm tra ràng buộc chống trùng", () => {

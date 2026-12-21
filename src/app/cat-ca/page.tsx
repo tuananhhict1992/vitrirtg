@@ -35,6 +35,7 @@ import {
   getDefaultPeriodType,
   LINE_A_CODES,
   LINE_B_CODES,
+  PERIOD_LABELS,
   swapAssignmentStaff,
   TEAM_CODES,
   TEAM_LABELS,
@@ -158,25 +159,32 @@ function ShiftWizardContent() {
     [lineVehicles]
   );
 
-  // Selected period preset staff IDs
-  const presetStaffIds = useMemo(() => {
-    const found = periodPresets.find((p) => p.team_code === teamCode && p.period_type === periodType);
-    return found?.staff_ids ?? [];
-  }, [periodPresets, teamCode, periodType]);
+  // Selected period preset (staff IDs + per-staff default Line Xuất / Line Nhập)
+  const currentPeriodPreset = useMemo(
+    () => periodPresets.find((p) => p.team_code === teamCode && p.period_type === periodType),
+    [periodPresets, teamCode, periodType]
+  );
 
-  // Compute Step 2 active duty roster (with automatic Lê Ngọc Cường rule!)
+  const presetStaffIds = useMemo(() => currentPeriodPreset?.staff_ids ?? [], [currentPeriodPreset]);
+  const presetLineAssignments = useMemo(
+    () => currentPeriodPreset?.line_assignments ?? {},
+    [currentPeriodPreset]
+  );
+
+  // Compute Step 2 active duty roster (with per-staff period Line + automatic Lê Ngọc Cường rule!)
   const rosterInfo = useMemo(
     () =>
       getActiveDutyRoster({
         allStaff: staff,
         presetStaffIds,
+        presetLineAssignments,
         teamCode,
         shiftDate,
         shiftType,
         absentStaffIds,
         transferredStaffIds,
       }),
-    [staff, presetStaffIds, teamCode, shiftDate, shiftType, absentStaffIds, transferredStaffIds]
+    [staff, presetStaffIds, presetLineAssignments, teamCode, shiftDate, shiftType, absentStaffIds, transferredStaffIds]
   );
 
   // The other 2 teams available for quick selection (e.g., Ca 1 reporting -> Ca 2, Ca 3)
@@ -216,7 +224,7 @@ function ShiftWizardContent() {
     });
   }
 
-  function runFairAutoAssign(seedBump = 0) {
+  function runFairAutoAssign(seedBump = 0, respectPeriodLines = true) {
     const nextSeed = autoSeed + seedBump;
     setAutoSeed(nextSeed);
     const result = generateFairAssignments({
@@ -226,6 +234,7 @@ function ShiftWizardContent() {
       shiftDate,
       shiftType,
       seedOffset: nextSeed,
+      respectPeriodLines,
     });
     setAssignments(result.assignments);
     setFatigueWarnings(result.warnings);
@@ -233,7 +242,7 @@ function ShiftWizardContent() {
   }
 
   function goToStep3() {
-    runFairAutoAssign(0);
+    runFairAutoAssign(0, true);
     setStep(3);
   }
 
@@ -531,16 +540,26 @@ function ShiftWizardContent() {
               </div>
             </div>
 
-            {/* 15 Days First Half vs Second Half */}
+            {/* 15 Days First Half (Line Xuất) vs Second Half (Line Nhập) */}
             <div>
               <span className="block text-xs font-bold uppercase tracking-wide text-slate-500 mb-1.5">
-                Chế độ nhân sự mặc định (tự chọn theo ngày 01–15 / 16–31)
+                Chế độ trực Line theo giai đoạn tháng (tự chọn theo ngày 01–15 / 16–31)
               </span>
               <div className="grid grid-cols-2 gap-3">
                 {(
                   [
-                    { id: "first_half", title: "15 ngày đầu tháng", sub: "Ngày 01 – 15" },
-                    { id: "second_half", title: "15 ngày cuối tháng", sub: "Ngày 16 – 31" },
+                    {
+                      id: "first_half",
+                      title: PERIOD_LABELS.first_half.title,
+                      role: PERIOD_LABELS.first_half.roleLabel,
+                      sub: PERIOD_LABELS.first_half.range,
+                    },
+                    {
+                      id: "second_half",
+                      title: PERIOD_LABELS.second_half.title,
+                      role: PERIOD_LABELS.second_half.roleLabel,
+                      sub: PERIOD_LABELS.second_half.range,
+                    },
                   ] as const
                 ).map((item) => (
                   <button
@@ -548,7 +567,7 @@ function ShiftWizardContent() {
                     type="button"
                     onClick={() => setPeriodType(item.id)}
                     className={cn(
-                      "min-h-14 rounded-2xl border-2 px-3 py-2 text-center transition-all cursor-pointer",
+                      "min-h-16 rounded-2xl border-2 px-3 py-2.5 text-center transition-all cursor-pointer",
                       periodType === item.id
                         ? "bg-blue-600 text-white border-blue-600 shadow-sm"
                         : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
@@ -557,7 +576,15 @@ function ShiftWizardContent() {
                     <div className="text-sm sm:text-base font-extrabold">{item.title}</div>
                     <div
                       className={cn(
-                        "text-[11px] font-semibold",
+                        "text-xs font-bold mt-0.5",
+                        periodType === item.id ? "text-amber-200" : "text-blue-700"
+                      )}
+                    >
+                      {item.role}
+                    </div>
+                    <div
+                      className={cn(
+                        "text-[11px] font-medium",
                         periodType === item.id ? "text-blue-100" : "text-slate-500"
                       )}
                     >
@@ -614,8 +641,7 @@ function ShiftWizardContent() {
                 </div>
                 <div className="text-xs font-medium opacity-80">
                   {TEAM_LABELS[teamCode]} • {shiftType === "day" ? "Ca Ngày" : "Ca Đêm"} •{" "}
-                  {periodType === "first_half" ? "15 ngày đầu tháng" : "15 ngày cuối tháng"} •{" "}
-                  {rosterInfo.transferredRoster.length} đổi ca/tăng cường
+                  {PERIOD_LABELS[periodType].full} • {rosterInfo.transferredRoster.length} đổi ca/tăng cường
                 </div>
               </div>
             </div>
@@ -677,7 +703,7 @@ function ShiftWizardContent() {
               </CardDescription>
             </CardHeader>
             <CardContent className="pt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {rosterInfo.teamRoster.map(({ staff: s, eligibility, isAbsent, lockedLine, includedInDuty }) => (
+              {rosterInfo.teamRoster.map(({ staff: s, eligibility, isAbsent, lockedLine, periodLine, includedInDuty }) => (
                 <div
                   key={s.id}
                   className={cn(
@@ -701,12 +727,16 @@ function ShiftWizardContent() {
                       >
                         {s.full_name}
                       </span>
-                      {lockedLine && (
+                      {lockedLine ? (
                         <Badge variant="navy">
                           <Lock className="h-3 w-3" aria-hidden="true" />
                           {lockedLine} (Mặc định)
                         </Badge>
-                      )}
+                      ) : periodLine ? (
+                        <Badge variant="default">
+                          {periodLine} • {periodType === "first_half" ? "Xuất" : "Nhập"}
+                        </Badge>
+                      ) : null}
                     </div>
 
                     {!eligibility.eligible ? (
@@ -776,9 +806,13 @@ function ShiftWizardContent() {
           {/* Toolbar */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-2xl bg-white border border-slate-200 p-3.5 shadow-2xs">
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="amber" onClick={() => runFairAutoAssign(1)}>
+              <Button variant="default" size="sm" onClick={() => runFairAutoAssign(0, true)}>
+                <Check className="h-4 w-4" aria-hidden="true" />
+                Theo Line mặc định ({periodType === "first_half" ? "Xuất" : "Nhập"})
+              </Button>
+              <Button variant="amber" size="sm" onClick={() => runFairAutoAssign(1, false)}>
                 <Sparkles className="h-4 w-4" aria-hidden="true" />
-                Gợi ý tự động công bằng
+                Gợi ý xoay vòng công bằng
               </Button>
               {selectedSwapLine && (
                 <div className="inline-flex items-center gap-2 rounded-xl bg-blue-600 text-white px-3 py-2 text-xs font-bold">

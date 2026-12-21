@@ -64,9 +64,21 @@ function loadDemoDb(): DemoDbShape {
     const raw = window.localStorage.getItem(STORAGE_KEYS.DEMO_DB);
     if (!raw) return createInitialDemoDb();
     const parsed = JSON.parse(raw) as Partial<DemoDbShape>;
+    const parsedPresets = parsed.periodPresets?.length ? parsed.periodPresets : SEED_PERIOD_PRESETS;
+    const hydratedPresets = parsedPresets.map((p) => {
+      if (p.line_assignments !== undefined) return p;
+      const seedMatch = SEED_PERIOD_PRESETS.find(
+        (sp) => sp.team_code === p.team_code && sp.period_type === p.period_type
+      );
+      return {
+        ...p,
+        line_assignments: seedMatch?.line_assignments ?? {},
+      };
+    });
+
     return {
       staff: parsed.staff?.length ? parsed.staff : SEED_STAFF,
-      periodPresets: parsed.periodPresets?.length ? parsed.periodPresets : SEED_PERIOD_PRESETS,
+      periodPresets: hydratedPresets,
       lineVehicles: parsed.lineVehicles?.length ? parsed.lineVehicles : SEED_LINE_VEHICLES,
       shifts: Array.isArray(parsed.shifts) ? parsed.shifts : SEED_SHIFTS,
       monthlyProductivity: Array.isArray(parsed.monthlyProductivity)
@@ -134,7 +146,12 @@ interface RtgStoreValue {
   bulkImportStaff: (rows: Array<Omit<StaffMember, "id">>) => Promise<{ added: number; updated: number }>;
 
   // Period presets
-  savePeriodPreset: (teamCode: TeamCode, periodType: PeriodType, staffIds: string[]) => Promise<void>;
+  savePeriodPreset: (
+    teamCode: TeamCode,
+    periodType: PeriodType,
+    staffIds: string[],
+    lineAssignments?: Record<string, string>
+  ) => Promise<void>;
 
   // Vehicles
   swapLineVehicles: (lineA: string, lineB: string) => Promise<void>;
@@ -412,8 +429,23 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
         const nextStaff = prev.staff.filter((s) => !idSet.has(s.id));
         const nextPresets = prev.periodPresets.map((p) => {
           const filteredIds = p.staff_ids.filter((sid) => !idSet.has(sid));
-          if (filteredIds.length !== p.staff_ids.length) {
-            const updated = { ...p, staff_ids: filteredIds, updated_at: now };
+          const prevLines = p.line_assignments ?? {};
+          const nextLines: Record<string, string> = {};
+          let lineRemoved = false;
+          for (const [sid, lineCode] of Object.entries(prevLines)) {
+            if (idSet.has(sid)) {
+              lineRemoved = true;
+            } else {
+              nextLines[sid] = lineCode;
+            }
+          }
+          if (filteredIds.length !== p.staff_ids.length || lineRemoved) {
+            const updated = {
+              ...p,
+              staff_ids: filteredIds,
+              line_assignments: nextLines,
+              updated_at: now,
+            };
             updatedPresetsForSync.push(updated);
             return updated;
           }
@@ -437,6 +469,7 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
                 team_code: p.team_code,
                 period_type: p.period_type,
                 staff_ids: p.staff_ids,
+                line_assignments: p.line_assignments ?? {},
                 updated_at: now,
               })),
               { onConflict: "team_code,period_type" }
@@ -507,8 +540,18 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
   // =========================================================================
 
   const savePeriodPreset = useCallback(
-    async (teamCode: TeamCode, periodType: PeriodType, staffIds: string[]) => {
+    async (
+      teamCode: TeamCode,
+      periodType: PeriodType,
+      staffIds: string[],
+      lineAssignments?: Record<string, string>
+    ) => {
       const now = new Date().toISOString();
+      const existingPreset = db.periodPresets.find(
+        (p) => p.team_code === teamCode && p.period_type === periodType
+      );
+      const nextLineAssignments = lineAssignments ?? existingPreset?.line_assignments ?? {};
+
       if (session?.mode === "supabase") {
         const supabase = getSupabaseBrowserClient();
         if (supabase) {
@@ -517,6 +560,7 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
               team_code: teamCode,
               period_type: periodType,
               staff_ids: staffIds,
+              line_assignments: nextLineAssignments,
               updated_at: now,
             },
             { onConflict: "team_code,period_type" }
@@ -528,14 +572,24 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
         const nextPresets = exists
           ? prev.periodPresets.map((p) =>
               p.team_code === teamCode && p.period_type === periodType
-                ? { ...p, staff_ids: staffIds, updated_at: now }
+                ? { ...p, staff_ids: staffIds, line_assignments: nextLineAssignments, updated_at: now }
                 : p
             )
-          : [...prev.periodPresets, { id: makeUuid(), team_code: teamCode, period_type: periodType, staff_ids: staffIds, updated_at: now }];
+          : [
+              ...prev.periodPresets,
+              {
+                id: makeUuid(),
+                team_code: teamCode,
+                period_type: periodType,
+                staff_ids: staffIds,
+                line_assignments: nextLineAssignments,
+                updated_at: now,
+              },
+            ];
         return { ...prev, periodPresets: nextPresets };
       });
     },
-    [session?.mode, setDbAndPersist]
+    [db.periodPresets, session?.mode, setDbAndPersist]
   );
 
   // =========================================================================

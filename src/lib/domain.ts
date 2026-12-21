@@ -20,6 +20,21 @@ export const TEAM_LABELS: Record<TeamCode, string> = {
 
 export const TEAM_CODES: TeamCode[] = ["CA_1", "CA_2", "CA_3"];
 
+export const PERIOD_LABELS: Record<PeriodType, { title: string; roleLabel: string; range: string; full: string }> = {
+  first_half: {
+    title: "15 ngày đầu tháng",
+    roleLabel: "Trực Line Xuất",
+    range: "Ngày 01 – 15",
+    full: "15 ngày đầu tháng • Trực Line Xuất",
+  },
+  second_half: {
+    title: "15 ngày cuối tháng",
+    roleLabel: "Trực Line Nhập",
+    range: "Ngày 16 – 31",
+    full: "15 ngày cuối tháng • Trực Line Nhập",
+  },
+};
+
 export const LINE_A_CODES = Array.from({ length: 12 }, (_, i) => `A${String(i + 1).padStart(2, "0")}`);
 export const LINE_B_CODES = Array.from({ length: 12 }, (_, i) => `B${String(i + 1).padStart(2, "0")}`);
 export const ALL_LINE_CODES = [...LINE_A_CODES, ...LINE_B_CODES];
@@ -116,6 +131,7 @@ export function getLockedDefaultLine(
 export function getActiveDutyRoster(params: {
   allStaff: StaffMember[];
   presetStaffIds: string[];
+  presetLineAssignments?: Record<string, string>;
   teamCode: TeamCode;
   shiftDate: string;
   shiftType: ShiftType;
@@ -127,6 +143,7 @@ export function getActiveDutyRoster(params: {
     eligibility: EligibilityResult;
     isAbsent: boolean;
     lockedLine: string | null;
+    periodLine: string | null;
     includedInDuty: boolean;
   }>;
   transferredRoster: StaffMember[];
@@ -134,45 +151,66 @@ export function getActiveDutyRoster(params: {
     staff: StaffMember;
     isTransferred: boolean;
     lockedLine: string | null;
+    preferredLine: string | null;
   }>;
 } {
-  const { allStaff, presetStaffIds, teamCode, shiftDate, shiftType, absentStaffIds, transferredStaffIds } = params;
+  const {
+    allStaff,
+    presetStaffIds,
+    presetLineAssignments = {},
+    teamCode,
+    shiftDate,
+    shiftType,
+    absentStaffIds,
+    transferredStaffIds,
+  } = params;
   const activeTeamStaff = allStaff.filter((s) => s.team_code === teamCode && s.is_active);
   const presetSet = new Set(presetStaffIds);
+  const assignedIds = new Set(Object.keys(presetLineAssignments));
 
-  // If preset has members, order preset members first; also always surface special default-line staff of this team
-  const baseTeamList =
-    presetSet.size > 0
-      ? [
-          ...activeTeamStaff.filter((s) => presetSet.has(s.id)),
-          ...activeTeamStaff.filter((s) => !presetSet.has(s.id) && Boolean(s.default_line_code)),
-        ]
-      : activeTeamStaff;
+  // Order staff who have a configured period line or are in the preset first; always surface special default-line staff
+  const hasExplicitPreset = presetSet.size > 0 || assignedIds.size > 0;
+  const baseTeamList = hasExplicitPreset
+    ? [
+        ...activeTeamStaff.filter(
+          (s) => assignedIds.has(s.id) || presetSet.has(s.id) || Boolean(s.default_line_code)
+        ),
+      ]
+    : activeTeamStaff;
 
   const teamRoster = baseTeamList.map((staff) => {
     const eligibility = checkStaffShiftEligibility(staff, shiftDate, shiftType);
     const isAbsent = absentStaffIds.has(staff.id);
     const lockedLine = getLockedDefaultLine(staff, shiftDate, shiftType, absentStaffIds);
+    const configuredLine = presetLineAssignments[staff.id] ?? null;
+    const periodLine = lockedLine ?? (eligibility.eligible && !isAbsent ? configuredLine : null);
     const includedInDuty = eligibility.eligible && !isAbsent;
-    return { staff, eligibility, isAbsent, lockedLine, includedInDuty };
+    return { staff, eligibility, isAbsent, lockedLine, periodLine, includedInDuty };
   });
 
   const transferredRoster = allStaff.filter(
     (s) => s.is_active && s.team_code !== teamCode && transferredStaffIds.has(s.id) && !absentStaffIds.has(s.id)
   );
 
-  const dutyStaff: Array<{ staff: StaffMember; isTransferred: boolean; lockedLine: string | null }> = [
+  const dutyStaff: Array<{
+    staff: StaffMember;
+    isTransferred: boolean;
+    lockedLine: string | null;
+    preferredLine: string | null;
+  }> = [
     ...teamRoster
       .filter((r) => r.includedInDuty)
       .map((r) => ({
         staff: r.staff,
         isTransferred: false,
         lockedLine: r.lockedLine,
+        preferredLine: r.periodLine,
       })),
     ...transferredRoster.map((s) => ({
       staff: s,
       isTransferred: true,
       lockedLine: null,
+      preferredLine: null,
     })),
   ];
 
@@ -262,17 +300,31 @@ export function detectFatigueWarnings(
 
 export function generateFairAssignments(params: {
   lineVehicles: LineVehicle[];
-  dutyStaff: Array<{ staff: StaffMember; isTransferred: boolean; lockedLine: string | null }>;
+  dutyStaff: Array<{
+    staff: StaffMember;
+    isTransferred: boolean;
+    lockedLine: string | null;
+    preferredLine?: string | null;
+  }>;
   history: ShiftRecord[];
   shiftDate: string;
   shiftType: ShiftType;
   seedOffset?: number;
+  respectPeriodLines?: boolean;
 }): {
   assignments: ShiftAssignment[];
   unassignedStaff: StaffMember[];
   warnings: FatigueWarning[];
 } {
-  const { lineVehicles, dutyStaff, history, shiftDate, shiftType, seedOffset = 0 } = params;
+  const {
+    lineVehicles,
+    dutyStaff,
+    history,
+    shiftDate,
+    shiftType,
+    seedOffset = 0,
+    respectPeriodLines = true,
+  } = params;
 
   const sortedLines = ALL_LINE_CODES.map((code) => {
     const found = lineVehicles.find((lv) => lv.line_code === code);
@@ -335,6 +387,22 @@ export function generateFairAssignments(params: {
       slot.transfer_team_code = item.isTransferred ? item.staff.team_code : null;
       slot.is_locked_default = true;
       usedStaffIds.add(item.staff.id);
+    }
+  }
+
+  // Step 1b: Place staff into their configured 15-day period default Line (Line Xuất / Line Nhập)
+  if (respectPeriodLines) {
+    for (const item of dutyStaff) {
+      if (usedStaffIds.has(item.staff.id) || !item.preferredLine) continue;
+      const slot = assignmentMap.get(item.preferredLine);
+      if (slot && slot.vehicle_status !== "maintenance" && !slot.staff_id) {
+        slot.staff_id = item.staff.id;
+        slot.staff_name = item.staff.full_name;
+        slot.is_transferred = item.isTransferred;
+        slot.transfer_team_code = item.isTransferred ? item.staff.team_code : null;
+        slot.is_locked_default = false;
+        usedStaffIds.add(item.staff.id);
+      }
     }
   }
 
