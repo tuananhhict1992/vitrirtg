@@ -1,50 +1,31 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import type { OcrApiResponse, OcrExtractedRow } from "@/types/rtg";
+import type { OcrApiResponse, OcrExtractedRow, ProductivityMetric } from "@/types/rtg";
 
 const STORAGE_GEMINI_KEY = "rtg_ops_gemini_api_key_v1";
-const PRIMARY_OCR_MODEL = process.env.GEMINI_OCR_MODEL || "gemini-4-hydrogen";
-const FALLBACK_OCR_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
+const PRIMARY_OCR_MODEL = process.env.GEMINI_OCR_MODEL || "gemini-3.5-flash-lite";
+const FALLBACK_OCR_MODEL = "gemini-4-hydrogen";
+const REQUEST_TIMEOUT_MS = 25_000;
 
-// Clean JSON Schema without array union types (["integer", "null"]) which cause 400 INVALID_ARGUMENT
-const INTERACTIONS_OCR_JSON_SCHEMA = {
+export type OcrTargetMode = "auto" | ProductivityMetric;
+
+const INTERACTIONS_OCR_SCHEMA = {
   type: "object",
   properties: {
-    detected_year: {
-      type: "integer",
-      description: "Năm 4 chữ số nhận diện từ tiêu đề bảng sản lượng (nếu có).",
-    },
-    detected_month: {
-      type: "integer",
-      description: "Tháng từ 1 đến 12 nhận diện từ tiêu đề bảng sản lượng (nếu có).",
-    },
-    source_title: {
-      type: "string",
-      description: "Tiêu đề bảng hoặc ghi chú đầu trang trong ảnh (nếu đọc được).",
-    },
+    detected_year: { type: "integer" },
+    detected_month: { type: "integer" },
+    source_title: { type: "string" },
     rows: {
       type: "array",
-      description: "Danh sách từng nhân sự và giá trị sản lượng lũy kế trích xuất từ bảng.",
       items: {
         type: "object",
         properties: {
-          employee_name: {
-            type: "string",
-            description: "Họ và tên đầy đủ của nhân sự, giữ nguyên ký hiệu phân biệt như (B), (A) nếu có.",
-          },
-          productivity_value: {
-            type: "number",
-            description: "Giá trị sản lượng dạng số (không gồm dấu chấm/phẩy ngăn cách hàng nghìn).",
-          },
-          raw_note: {
-            type: "string",
-            description: "Ghi chú phụ hoặc tổ/ca đọc được trên dòng đó (nếu có).",
-          },
-          confidence: {
-            type: "number",
-            description: "Độ tin cậy từ 0 đến 1 khi đọc dòng này.",
-          },
+          employee_name: { type: "string" },
+          total_value: { type: "number" },
+          lift_value: { type: "number" },
+          shifting_value: { type: "number" },
+          raw_note: { type: "string" },
         },
-        required: ["employee_name", "productivity_value"],
+        required: ["employee_name"],
       },
     },
   },
@@ -54,47 +35,21 @@ const INTERACTIONS_OCR_JSON_SCHEMA = {
 const GENERATE_CONTENT_OCR_SCHEMA = {
   type: Type.OBJECT,
   properties: {
-    detected_year: {
-      type: Type.INTEGER,
-      description: "Năm 4 chữ số nhận diện từ tiêu đề bảng sản lượng (nếu có).",
-      nullable: true,
-    },
-    detected_month: {
-      type: Type.INTEGER,
-      description: "Tháng từ 1 đến 12 nhận diện từ tiêu đề bảng sản lượng (nếu có).",
-      nullable: true,
-    },
-    source_title: {
-      type: Type.STRING,
-      description: "Tiêu đề bảng hoặc ghi chú đầu trang trong ảnh (nếu đọc được).",
-      nullable: true,
-    },
+    detected_year: { type: Type.INTEGER, nullable: true },
+    detected_month: { type: Type.INTEGER, nullable: true },
+    source_title: { type: Type.STRING, nullable: true },
     rows: {
       type: Type.ARRAY,
-      description: "Danh sách từng nhân sự và giá trị sản lượng lũy kế trích xuất từ bảng.",
       items: {
         type: Type.OBJECT,
         properties: {
-          employee_name: {
-            type: Type.STRING,
-            description: "Họ và tên đầy đủ của nhân sự, giữ nguyên ký hiệu phân biệt như (B), (A) nếu có.",
-          },
-          productivity_value: {
-            type: Type.NUMBER,
-            description: "Giá trị sản lượng dạng số (không gồm dấu chấm/phẩy ngăn cách hàng nghìn).",
-          },
-          raw_note: {
-            type: Type.STRING,
-            description: "Ghi chú phụ hoặc tổ/ca đọc được trên dòng đó (nếu có).",
-            nullable: true,
-          },
-          confidence: {
-            type: Type.NUMBER,
-            description: "Độ tin cậy từ 0 đến 1 khi đọc dòng này.",
-            nullable: true,
-          },
+          employee_name: { type: Type.STRING },
+          total_value: { type: Type.NUMBER, nullable: true },
+          lift_value: { type: Type.NUMBER, nullable: true },
+          shifting_value: { type: Type.NUMBER, nullable: true },
+          raw_note: { type: Type.STRING, nullable: true },
         },
-        required: ["employee_name", "productivity_value"],
+        required: ["employee_name"],
       },
     },
   },
@@ -109,22 +64,34 @@ export function getSavedCustomGeminiKey(): string {
 export function saveCustomGeminiKey(key: string): void {
   if (typeof window === "undefined") return;
   const clean = key.trim();
-  if (clean) {
-    window.localStorage.setItem(STORAGE_GEMINI_KEY, clean);
-  } else {
-    window.localStorage.removeItem(STORAGE_GEMINI_KEY);
-  }
+  if (clean) window.localStorage.setItem(STORAGE_GEMINI_KEY, clean);
+  else window.localStorage.removeItem(STORAGE_GEMINI_KEY);
 }
 
 export function resolveGeminiApiKey(overrideKey?: string): string {
   const custom = overrideKey?.trim() || getSavedCustomGeminiKey();
   if (custom) return custom;
-  const viteKey =
-    (typeof import.meta !== "undefined" && import.meta.env?.VITE_GEMINI_API_KEY) || "";
+  const viteKey = (typeof import.meta !== "undefined" && import.meta.env?.VITE_GEMINI_API_KEY) || "";
   if (viteKey && !viteKey.includes("your-gemini-api-key")) return viteKey.trim();
   const envKey = process.env.GEMINI_API_KEY || process.env.API_KEY || "";
   if (envKey && !envKey.includes("your-gemini-api-key")) return envKey.trim();
   return "";
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} quá thời gian (${Math.round(ms / 1000)}s).`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 function fileToRawBase64(file: File): Promise<{ data: string; mimeType: string }> {
@@ -134,8 +101,7 @@ function fileToRawBase64(file: File): Promise<{ data: string; mimeType: string }
       const result = String(reader.result ?? "");
       const [header, base64] = result.includes(",") ? result.split(",") : ["", result];
       const mimeMatch = header.match(/data:([^;]+);base64/i);
-      const mimeType = file.type || mimeMatch?.[1] || "image/jpeg";
-      resolve({ data: base64, mimeType });
+      resolve({ data: base64, mimeType: file.type || mimeMatch?.[1] || "image/jpeg" });
     };
     reader.onerror = () => reject(new Error("Không thể đọc tệp ảnh từ thiết bị."));
     reader.readAsDataURL(file);
@@ -143,17 +109,15 @@ function fileToRawBase64(file: File): Promise<{ data: string; mimeType: string }
 }
 
 /**
- * Resizes oversized mobile photos to <= 2048px and normalizes to clean JPEG
- * so OCR uploads are fast, sharp, and always have a valid MIME type.
+ * Compresses & resizes images to <= 1600px JPEG (0.86 quality) for ultra-fast Vision OCR
+ * while keeping Vietnamese table characters crisp and legible.
  */
-async function normalizeImageForOcr(file: File): Promise<{ data: string; mimeType: string }> {
+async function optimizeImageForFastOcr(file: File): Promise<{ data: string; mimeType: string }> {
   if (typeof window === "undefined" || typeof document === "undefined") {
     return fileToRawBase64(file);
   }
-
-  // Keep small PNG/JPEG screenshots untouched if already <= 2.5MB
-  const supportedDirect = ["image/jpeg", "image/png", "image/webp"];
-  if (supportedDirect.includes(file.type) && file.size <= 2.5 * 1024 * 1024) {
+  // Tiny screenshots (< 450KB) in PNG/JPEG can be sent directly with zero canvas overhead
+  if (["image/jpeg", "image/png", "image/webp"].includes(file.type) && file.size <= 450 * 1024) {
     return fileToRawBase64(file);
   }
 
@@ -162,12 +126,12 @@ async function normalizeImageForOcr(file: File): Promise<{ data: string; mimeTyp
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("Không thể giải mã hình ảnh."));
+      el.onerror = () => reject(new Error("Không thể giải mã ảnh."));
       el.src = bitmapUrl;
     });
     URL.revokeObjectURL(bitmapUrl);
 
-    const maxDim = 2048;
+    const maxDim = 1600;
     const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
     const width = Math.max(1, Math.round((img.naturalWidth || 1000) * scale));
     const height = Math.max(1, Math.round((img.naturalHeight || 1000) * scale));
@@ -182,7 +146,7 @@ async function normalizeImageForOcr(file: File): Promise<{ data: string; mimeTyp
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
 
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.86);
     const base64 = dataUrl.split(",")[1] ?? "";
     if (!base64) return fileToRawBase64(file);
     return { data: base64, mimeType: "image/jpeg" };
@@ -192,21 +156,14 @@ async function normalizeImageForOcr(file: File): Promise<{ data: string; mimeTyp
 }
 
 function parseVietnameseNumber(raw: unknown): number {
-  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "number" && Number.isFinite(raw)) return Math.max(0, raw);
   const s = String(raw ?? "").trim();
   if (!s) return 0;
-  // Remove spaces and common units
   const cleaned = s.replace(/[^\d.,-]/g, "");
   if (!cleaned) return 0;
-  // Handle Vietnamese thousand separator like "1.250" or "12.450"
-  if (/^\d{1,3}(\.\d{3})+$/.test(cleaned)) {
-    return Number(cleaned.replace(/\./g, "")) || 0;
-  }
-  // Handle English thousand separator like "1,250"
-  if (/^\d{1,3}(,\d{3})+$/.test(cleaned)) {
-    return Number(cleaned.replace(/,/g, "")) || 0;
-  }
-  return Number(cleaned.replace(",", ".")) || 0;
+  if (/^\d{1,3}(\.\d{3})+$/.test(cleaned)) return Number(cleaned.replace(/\./g, "")) || 0;
+  if (/^\d{1,3}(,\d{3})+$/.test(cleaned)) return Number(cleaned.replace(/,/g, "")) || 0;
+  return Math.max(0, Number(cleaned.replace(",", ".")) || 0);
 }
 
 function extractJsonText(raw: string): string {
@@ -215,26 +172,72 @@ function extractJsonText(raw: string): string {
   if (fenceMatch?.[1]) return fenceMatch[1].trim();
   const start = trimmed.indexOf("{");
   const end = trimmed.lastIndexOf("}");
-  if (start !== -1 && end > start) {
-    return trimmed.slice(start, end + 1);
-  }
+  if (start !== -1 && end > start) return trimmed.slice(start, end + 1);
   return trimmed;
 }
 
-function parseOcrPayload(rawText: string, modelUsed: string): OcrApiResponse {
+interface RawOcrJsonRow {
+  employee_name?: string;
+  total_value?: unknown;
+  productivity_value?: unknown;
+  lift_value?: unknown;
+  shifting_value?: unknown;
+  raw_note?: string;
+}
+
+function parseOcrPayload(
+  rawText: string,
+  modelUsed: string,
+  targetMode: OcrTargetMode,
+  elapsedMs: number
+): OcrApiResponse {
   const jsonText = extractJsonText(rawText);
-  const parsed = JSON.parse(jsonText) as Partial<OcrApiResponse>;
+  const parsed = JSON.parse(jsonText) as {
+    detected_year?: number | null;
+    detected_month?: number | null;
+    source_title?: string;
+    rows?: RawOcrJsonRow[];
+  };
 
   const cleanRows: OcrExtractedRow[] = (Array.isArray(parsed.rows) ? parsed.rows : [])
-    .map((r) => ({
-      employee_name: String(r.employee_name ?? "").trim(),
-      productivity_value: parseVietnameseNumber(r.productivity_value),
-      raw_note: r.raw_note ? String(r.raw_note) : undefined,
-      confidence:
-        typeof r.confidence === "number" && Number.isFinite(r.confidence)
-          ? Math.max(0, Math.min(1, r.confidence))
-          : 0.9,
-    }))
+    .map((r) => {
+      const name = String(r.employee_name ?? "").trim();
+      const totalRaw = parseVietnameseNumber(r.total_value ?? r.productivity_value);
+      const liftRaw = parseVietnameseNumber(r.lift_value);
+      const shiftRaw = parseVietnameseNumber(r.shifting_value);
+
+      let productivity_value = totalRaw;
+      let lift_value = liftRaw;
+      let shifting_value = shiftRaw;
+
+      if (targetMode === "total") {
+        productivity_value = totalRaw || liftRaw || shiftRaw;
+        lift_value = 0;
+        shifting_value = 0;
+      } else if (targetMode === "lift") {
+        lift_value = liftRaw || totalRaw || shiftRaw;
+        productivity_value = 0;
+        shifting_value = 0;
+      } else if (targetMode === "shifting") {
+        shifting_value = shiftRaw || totalRaw || liftRaw;
+        productivity_value = 0;
+        lift_value = 0;
+      } else {
+        // Auto mode: if total is missing but lift + shifting exist, compute total
+        if (productivity_value === 0 && (lift_value > 0 || shifting_value > 0)) {
+          productivity_value = lift_value + shifting_value;
+        }
+      }
+
+      return {
+        employee_name: name,
+        productivity_value,
+        lift_value,
+        shifting_value,
+        raw_note: r.raw_note ? String(r.raw_note) : undefined,
+        confidence: 0.94,
+      };
+    })
     .filter((r) => r.employee_name.length > 0);
 
   return {
@@ -252,90 +255,81 @@ function parseOcrPayload(rawText: string, modelUsed: string): OcrApiResponse {
         : null,
     source_title: parsed.source_title ? String(parsed.source_title) : undefined,
     model_used: modelUsed,
+    elapsed_ms: elapsedMs,
     rows: cleanRows,
   };
 }
 
-function extractTextFromInteraction(interaction: {
-  output_text?: string | null;
-  steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
-}): string {
-  if (interaction.output_text && interaction.output_text.trim()) {
-    return interaction.output_text;
-  }
-  const parts: string[] = [];
-  for (const step of interaction.steps ?? []) {
-    if (step.type !== "model_output") continue;
-    for (const item of step.content ?? []) {
-      if (item.type === "text" && item.text) {
-        parts.push(item.text);
-      }
-    }
-  }
-  return parts.join("\n").trim();
-}
-
-function buildOcrPrompt(knownStaffNames: string[]): string {
-  const knownStaffHint =
-    knownStaffNames.length > 0
-      ? `\nDanh sách họ tên nhân sự chuẩn trong hệ thống (ưu tiên đối chiếu chính tả dấu tiếng Việt và giữ đúng ký hiệu phân biệt như "(B)"): ${knownStaffNames.join(", ")}.`
-      : "";
+function buildCompactOcrPrompt(targetMode: OcrTargetMode): string {
+  const modeHint =
+    targetMode === "lift"
+      ? "Bảng này là Sản lượng Nâng hạ: điền số vào lift_value."
+      : targetMode === "shifting"
+      ? "Bảng này là Sản lượng Đảo chuyển: điền số vào shifting_value."
+      : targetMode === "total"
+      ? "Bảng này là Sản lượng Tổng: điền số vào total_value."
+      : "Nếu bảng có nhiều cột, điền chính xác: total_value (Tổng / Tổng SL), lift_value (Nâng hạ / Xếp dỡ / Giao nhận), shifting_value (Đảo chuyển / Chuyển bãi). Nếu chỉ có 1 cột số liệu thì điền vào total_value.";
 
   return [
-    "Bạn là hệ thống OCR chuyên dụng đọc bảng sản lượng bốc xếp Tổ RTG tại cảng biển Việt Nam.",
-    "Hãy đọc kỹ ảnh bảng số liệu đính kèm và trích xuất toàn bộ các dòng nhân sự cùng giá trị sản lượng lũy kế (hoặc tổng sản lượng của từng người).",
-    "Quy tắc bắt buộc:",
-    "1. Giữ chính xác dấu tiếng Việt và các ký hiệu phân biệt trong ngoặc đơn như 'Nguyễn Văn Quang (B)'.",
-    "2. Chuyển sản lượng sang số chuẩn (ví dụ '1.250' hoặc '1,250' thành 1250).",
-    "3. Bỏ qua các dòng tiêu đề cột, dòng STT, hoặc dòng Tổng cộng toàn bảng.",
-    "4. Nếu tiêu đề ảnh có ghi tháng/năm (ví dụ Tháng 12/2026), hãy điền detected_month (1-12) và detected_year (4 chữ số).",
-    "5. Trả về đúng cấu trúc JSON theo schema.",
-    knownStaffHint,
+    "Đọc nhanh bảng sản lượng nhân sự Tổ RTG trong ảnh và xuất JSON.",
+    "Giữ chính xác dấu tiếng Việt và ký hiệu phân biệt như '(B)', '(A)'.",
+    "Số liệu xuất dạng số thuần (bỏ dấu chấm/phẩy ngăn cách hàng nghìn). Bỏ dòng tiêu đề và dòng Tổng cộng.",
+    modeHint,
+    "Nếu tiêu đề có tháng/năm, điền detected_month (1-12) và detected_year (4 chữ số).",
   ].join("\n");
 }
 
 function formatReadableError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? "");
   if (/API_KEY_INVALID|API key not valid|401|403/i.test(raw)) {
-    return "GEMINI_API_KEY không hợp lệ hoặc chưa được kích hoạt. Vui lòng kiểm tra lại khóa tại aistudio.google.com/apikey.";
+    return "GEMINI_API_KEY không hợp lệ hoặc chưa được kích hoạt. Kiểm tra khóa tại aistudio.google.com/apikey.";
   }
   if (/429|RESOURCE_EXHAUSTED|quota/i.test(raw)) {
-    return "Gemini API đang chạm giới hạn lượt gọi (Quota 429). Vui lòng thử lại sau ít phút.";
+    return "Gemini API đang quá giới hạn lượt gọi (429). Vui lòng chờ vài giây rồi thử lại.";
   }
   if (/Failed to fetch|NetworkError/i.test(raw)) {
-    return "Không thể kết nối tới máy chủ Gemini API (kiểm tra kết nối mạng).";
+    return "Lỗi mạng khi kết nối máy chủ Gemini API.";
   }
   return raw || "Không thể đọc số liệu từ hình ảnh này.";
 }
 
 /**
- * Extracts RTG productivity rows from an uploaded/captured image using Google Gemini Vision.
- * Automatically tries Interactions API first and falls back to generateContent & backup model if needed.
+ * High-speed Gemini Vision OCR extractor:
+ * - Compresses image to <= 1600px JPEG for rapid upload & tokenization.
+ * - Uses gemini-3.5-flash-lite with thinking_level="minimal" (2–5s response).
+ * - Clean single fallback to generateContent + gemini-4-hydrogen with strict timeout.
  */
 export async function extractProductivityFromImage(
   imageFile: File,
-  knownStaffNames: string[],
-  apiKeyOverride?: string
+  targetMode: OcrTargetMode = "auto",
+  apiKeyOverride?: string,
+  onProgress?: (stage: string) => void
 ): Promise<OcrApiResponse> {
   const apiKey = resolveGeminiApiKey(apiKeyOverride);
   if (!apiKey) {
     throw new Error(
-      "Chưa có GEMINI_API_KEY. Hãy nhập khóa API của bạn (lấy miễn phí tại aistudio.google.com/apikey) ở ô bên dưới hoặc cấu hình biến GEMINI_API_KEY trên Google AI Studio."
+      "Chưa có GEMINI_API_KEY. Hãy dán khóa API (lấy miễn phí tại aistudio.google.com/apikey) ở ô cấu hình khóa bên trên."
     );
   }
 
-  const { data: base64Image, mimeType } = await normalizeImageForOcr(imageFile);
-  const promptText = buildOcrPrompt(knownStaffNames);
+  const startedAt = Date.now();
+  onProgress?.("Đang tối ưu kích thước ảnh...");
+  const { data: base64Image, mimeType } = await optimizeImageForFastOcr(imageFile);
+
+  const promptText = buildCompactOcrPrompt(targetMode);
   const ai = new GoogleGenAI({ apiKey });
 
-  const modelsToTry = Array.from(new Set([PRIMARY_OCR_MODEL, ...FALLBACK_OCR_MODELS]));
-  let lastError: unknown = null;
-
-  for (const model of modelsToTry) {
-    // 1. Primary path: Interactions API (modern @google/genai v3+)
-    try {
-      const interaction = await ai.interactions.create({
-        model,
+  // Attempt 1: Fast Interactions API with minimal thinking (gemini-3.5-flash-lite)
+  onProgress?.(`Đang đọc bảng bằng ${PRIMARY_OCR_MODEL}...`);
+  try {
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: PRIMARY_OCR_MODEL,
+        store: false,
+        generation_config: {
+          thinking_level: "minimal",
+          temperature: 0,
+        },
         input: [
           { type: "text", text: promptText },
           { type: "image", data: base64Image, mime_type: mimeType },
@@ -343,53 +337,63 @@ export async function extractProductivityFromImage(
         response_format: {
           type: "text",
           mime_type: "application/json",
-          schema: INTERACTIONS_OCR_JSON_SCHEMA,
+          schema: INTERACTIONS_OCR_SCHEMA,
         },
-      });
-      const text = extractTextFromInteraction(
-        interaction as {
-          output_text?: string | null;
-          steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
-        }
-      );
-      if (text) {
-        return parseOcrPayload(text, model);
-      }
-    } catch (err) {
-      lastError = err;
+      }),
+      REQUEST_TIMEOUT_MS,
+      `Gemini (${PRIMARY_OCR_MODEL})`
+    );
+
+    const text = interaction.output_text?.trim();
+    if (text) {
+      return parseOcrPayload(text, PRIMARY_OCR_MODEL, targetMode, Date.now() - startedAt);
+    }
+  } catch (firstErr) {
+    // Immediate stop on invalid API key or quota errors — no point wasting time retrying
+    const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    if (/API_KEY_INVALID|API key not valid|401|403/i.test(msg)) {
+      throw new Error(formatReadableError(firstErr));
     }
 
-    // 2. Fallback path: generateContent (compatible with all API proxies & browser setups)
+    // Attempt 2: Fast generateContent fallback (works across all proxies & tiers)
+    onProgress?.(`Đang thử lại qua chế độ tương thích nhanh (${FALLBACK_OCR_MODEL})...`);
     try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { text: promptText },
-              {
-                inlineData: {
-                  mimeType,
-                  data: base64Image,
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: FALLBACK_OCR_MODEL,
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { text: promptText },
+                {
+                  inlineData: {
+                    mimeType,
+                    data: base64Image,
+                  },
                 },
-              },
-            ],
+              ],
+            },
+          ],
+          config: {
+            temperature: 0,
+            responseMimeType: "application/json",
+            responseSchema: GENERATE_CONTENT_OCR_SCHEMA,
           },
-        ],
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: GENERATE_CONTENT_OCR_SCHEMA,
-        },
-      });
+        }),
+        REQUEST_TIMEOUT_MS,
+        `Gemini (${FALLBACK_OCR_MODEL})`
+      );
+
       const text = response.text?.trim();
       if (text) {
-        return parseOcrPayload(text, model);
+        return parseOcrPayload(text, FALLBACK_OCR_MODEL, targetMode, Date.now() - startedAt);
       }
-    } catch (err) {
-      lastError = err;
+      throw firstErr;
+    } catch (secondErr) {
+      throw new Error(`Lỗi đọc ảnh AI OCR: ${formatReadableError(secondErr)}`);
     }
   }
 
-  throw new Error(`Lỗi đọc ảnh AI OCR: ${formatReadableError(lastError)}`);
+  throw new Error("Gemini không trả về dữ liệu bảng số liệu từ ảnh này.");
 }

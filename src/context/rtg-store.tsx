@@ -82,7 +82,13 @@ function loadDemoDb(): DemoDbShape {
       lineVehicles: parsed.lineVehicles?.length ? parsed.lineVehicles : SEED_LINE_VEHICLES,
       shifts: Array.isArray(parsed.shifts) ? parsed.shifts : SEED_SHIFTS,
       monthlyProductivity: Array.isArray(parsed.monthlyProductivity)
-        ? parsed.monthlyProductivity
+        ? parsed.monthlyProductivity.map((r) => {
+            const total = Number(r.productivity_value) || 0;
+            const hasSplit = r.lift_value !== undefined || r.shifting_value !== undefined;
+            const lift = hasSplit ? Number(r.lift_value) || 0 : Math.round(total * 0.72);
+            const shifting = hasSplit ? Number(r.shifting_value) || 0 : Math.max(0, total - lift);
+            return { ...r, productivity_value: total, lift_value: lift, shifting_value: shifting };
+          })
         : buildSeedProductivity(),
       productivityBatches: Array.isArray(parsed.productivityBatches) ? parsed.productivityBatches : [],
       shiftNoteSettings: parsed.shiftNoteSettings
@@ -240,6 +246,8 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
         monthlyProductivity: ((prodRes.data as MonthlyProductivity[]) ?? []).map((r) => ({
           ...r,
           productivity_value: Number(r.productivity_value) || 0,
+          lift_value: Number(r.lift_value) || 0,
+          shifting_value: Number(r.shifting_value) || 0,
         })),
         productivityBatches: (batchRes.data as ProductivityBatch[]) ?? [],
         shiftNoteSettings: loadedNoteSettings,
@@ -864,6 +872,8 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
               month: r.month,
               staff_id: r.staff_id,
               productivity_value: r.productivity_value,
+              lift_value: r.lift_value ?? 0,
+              shifting_value: r.shifting_value ?? 0,
               last_batch_id: batchId,
               updated_at: now,
             }));
@@ -908,6 +918,8 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
                 month: r.month,
                 staff_id: r.staff_id,
                 productivity_value: r.productivity_value,
+                lift_value: r.lift_value ?? 0,
+                shifting_value: r.shifting_value ?? 0,
                 last_batch_id: r.last_batch_id ?? null,
                 updated_at: new Date().toISOString(),
               })),

@@ -4,6 +4,7 @@ import type {
   MonthlyProductivity,
   OcrExtractedRow,
   PeriodType,
+  ProductivityMetric,
   ProductivityPreviewRow,
   ShiftAssignment,
   ShiftRecord,
@@ -910,6 +911,22 @@ export function matchStaffByName(
   return { staff: null, score: bestScore };
 }
 
+export const PRODUCTIVITY_METRIC_LABELS: Record<ProductivityMetric, string> = {
+  total: "Sản lượng Tổng",
+  lift: "Sản lượng Nâng hạ",
+  shifting: "Sản lượng Đảo chuyển",
+};
+
+export function getProductivityMetricValue(
+  rec: MonthlyProductivity | undefined,
+  metric: ProductivityMetric = "total"
+): number {
+  if (!rec) return 0;
+  if (metric === "lift") return Number(rec.lift_value) || 0;
+  if (metric === "shifting") return Number(rec.shifting_value) || 0;
+  return Number(rec.productivity_value) || 0;
+}
+
 export function buildProductivityMergePreview(params: {
   ocrRows: OcrExtractedRow[];
   staffList: StaffMember[];
@@ -918,52 +935,76 @@ export function buildProductivityMergePreview(params: {
   month: number;
 }): ProductivityPreviewRow[] {
   const { ocrRows, staffList, existingRecords, year, month } = params;
-  const existingMap = new Map<string, number>();
+  const existingMap = new Map<string, MonthlyProductivity>();
 
   for (const rec of existingRecords) {
     if (rec.year === year && rec.month === month) {
-      existingMap.set(rec.staff_id, Number(rec.productivity_value) || 0);
+      existingMap.set(rec.staff_id, rec);
     }
   }
 
   return ocrRows.map((row, idx) => {
-    const cleanValue = Math.max(0, Number(row.productivity_value) || 0);
+    const cleanLift = Math.max(0, Number(row.lift_value) || 0);
+    const cleanShift = Math.max(0, Number(row.shifting_value) || 0);
+    const rawTotal = Math.max(0, Number(row.productivity_value) || 0);
+    const cleanTotal = rawTotal > 0 ? rawTotal : cleanLift + cleanShift;
+
     const { staff, score } = matchStaffByName(row.employee_name, staffList);
 
     if (!staff) {
       return {
         rowKey: `ocr-${idx}-${row.employee_name}`,
         ocr_name: row.employee_name,
-        ocr_value: cleanValue,
+        ocr_value: cleanTotal,
+        ocr_lift_value: cleanLift,
+        ocr_shifting_value: cleanShift,
         raw_note: row.raw_note,
         confidence: Math.min(row.confidence ?? 0.5, score),
         matched_staff_id: null,
         matched_staff_name: null,
         matched_team_code: null,
         existing_value: 0,
-        final_value: cleanValue,
+        existing_lift_value: 0,
+        existing_shifting_value: 0,
+        final_value: cleanTotal,
+        final_lift_value: cleanLift,
+        final_shifting_value: cleanShift,
         status: "unmatched",
         manual_override: false,
         include: false,
       };
     }
 
-    const existingVal = existingMap.get(staff.id) ?? 0;
-    const isIncreased = cleanValue > existingVal;
-    const finalVal = Math.max(existingVal, cleanValue);
+    const existing = existingMap.get(staff.id);
+    const existingTotal = Number(existing?.productivity_value) || 0;
+    const existingLift = Number(existing?.lift_value) || 0;
+    const existingShift = Number(existing?.shifting_value) || 0;
+
+    const finalTotal = Math.max(existingTotal, cleanTotal);
+    const finalLift = Math.max(existingLift, cleanLift);
+    const finalShift = Math.max(existingShift, cleanShift);
+
+    const anyIncreased =
+      cleanTotal > existingTotal || cleanLift > existingLift || cleanShift > existingShift;
 
     return {
       rowKey: `ocr-${idx}-${staff.id}`,
       ocr_name: row.employee_name,
-      ocr_value: cleanValue,
+      ocr_value: cleanTotal,
+      ocr_lift_value: cleanLift,
+      ocr_shifting_value: cleanShift,
       raw_note: row.raw_note,
       confidence: Math.min(row.confidence ?? 0.95, score),
       matched_staff_id: staff.id,
       matched_staff_name: staff.full_name,
       matched_team_code: staff.team_code,
-      existing_value: existingVal,
-      final_value: finalVal,
-      status: isIncreased ? "increased" : "kept_max",
+      existing_value: existingTotal,
+      existing_lift_value: existingLift,
+      existing_shifting_value: existingShift,
+      final_value: finalTotal,
+      final_lift_value: finalLift,
+      final_shifting_value: finalShift,
+      status: anyIncreased ? "increased" : "kept_max",
       manual_override: false,
       include: true,
     };
@@ -986,19 +1027,29 @@ export function applyProductivityMerge(
     if (!row.include || !row.matched_staff_id) continue;
     const key = `${year}-${month}-${row.matched_staff_id}`;
     const current = map.get(key);
-    const existingVal = current ? Number(current.productivity_value) || 0 : 0;
+    const existingTotal = Number(current?.productivity_value) || 0;
+    const existingLift = Number(current?.lift_value) || 0;
+    const existingShift = Number(current?.shifting_value) || 0;
 
-    // Enforce Keep-MAX unless explicit manual_override is enabled
-    const nextValue = row.manual_override
+    // Enforce Keep-MAX on each metric independently unless explicit manual_override is enabled
+    const nextLift = row.manual_override
+      ? Math.max(0, Number(row.ocr_lift_value) || 0)
+      : Math.max(existingLift, Number(row.ocr_lift_value) || 0);
+    const nextShift = row.manual_override
+      ? Math.max(0, Number(row.ocr_shifting_value) || 0)
+      : Math.max(existingShift, Number(row.ocr_shifting_value) || 0);
+    const nextTotal = row.manual_override
       ? Math.max(0, Number(row.ocr_value) || 0)
-      : Math.max(existingVal, Number(row.ocr_value) || 0);
+      : Math.max(existingTotal, Number(row.ocr_value) || 0, nextLift + nextShift > existingTotal && row.ocr_value === 0 ? nextLift + nextShift : 0);
 
     map.set(key, {
       id: current?.id ?? `prod-${year}-${month}-${row.matched_staff_id}`,
       year,
       month,
       staff_id: row.matched_staff_id,
-      productivity_value: nextValue,
+      productivity_value: nextTotal,
+      lift_value: nextLift,
+      shifting_value: nextShift,
       last_batch_id: batchId,
       updated_at: new Date().toISOString(),
     });
@@ -1089,7 +1140,8 @@ export function aggregateProductivityForMonths(
   staffList: StaffMember[],
   records: MonthlyProductivity[],
   months: YearMonth[],
-  teamFilter: TeamCode | "ALL" = "ALL"
+  teamFilter: TeamCode | "ALL" = "ALL",
+  metric: ProductivityMetric = "total"
 ): {
   rows: StaffProductivitySummary[];
   totalValue: number;
@@ -1121,7 +1173,7 @@ export function aggregateProductivityForMonths(
     const staff = staffMap.get(rec.staff_id);
     if (!staff) continue;
 
-    const val = Number(rec.productivity_value) || 0;
+    const val = getProductivityMetricValue(rec, metric);
     teamTotals[staff.team_code] += val;
 
     const mb = monthlyBucket.get(key);

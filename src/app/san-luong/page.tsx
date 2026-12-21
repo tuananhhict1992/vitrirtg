@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import {
   Bar,
@@ -15,6 +15,7 @@ import {
 import {
   AlertTriangle,
   ArrowDownUp,
+  ArrowUpDown,
   Award,
   BarChart3,
   Camera,
@@ -22,6 +23,8 @@ import {
   CheckCircle2,
   Download,
   History,
+  Layers,
+  Loader2,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -36,6 +39,7 @@ import {
   formatFiscalYearLabel,
   getCurrentFiscalYear,
   getFiscalMonthsForPeriod,
+  PRODUCTIVITY_METRIC_LABELS,
   TEAM_CODES,
   TEAM_LABELS,
   type FiscalHalf,
@@ -48,17 +52,48 @@ import {
   getSavedCustomGeminiKey,
   resolveGeminiApiKey,
   saveCustomGeminiKey,
+  type OcrTargetMode,
 } from "@/lib/ocr-client";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ModalDialog } from "@/components/ui/dialog";
-import type { OcrExtractedRow, ProductivityPreviewRow, TeamCode } from "@/types/rtg";
+import type { OcrExtractedRow, ProductivityMetric, ProductivityPreviewRow, TeamCode } from "@/types/rtg";
 
 function formatNumber(n: number): string {
   return new Intl.NumberFormat("vi-VN").format(Math.round(n));
 }
+
+const METRIC_BUTTONS: Array<{
+  id: ProductivityMetric;
+  label: string;
+  shortLabel: string;
+  icon: typeof Layers;
+  activeClass: string;
+}> = [
+  {
+    id: "total",
+    label: "Sản lượng Tổng",
+    shortLabel: "Tổng",
+    icon: Layers,
+    activeClass: "bg-[#0F295C] text-white border-[#0F295C] shadow-sm",
+  },
+  {
+    id: "lift",
+    label: "Sản lượng Nâng hạ",
+    shortLabel: "Nâng hạ",
+    icon: TrendingUp,
+    activeClass: "bg-blue-600 text-white border-blue-600 shadow-sm",
+  },
+  {
+    id: "shifting",
+    label: "Sản lượng Đảo chuyển",
+    shortLabel: "Đảo chuyển",
+    icon: ArrowUpDown,
+    activeClass: "bg-teal-600 text-white border-teal-600 shadow-sm",
+  },
+];
 
 export default function SanLuongPage() {
   const {
@@ -71,7 +106,7 @@ export default function SanLuongPage() {
   } = useRtgStore();
 
   const currentFY = useMemo(() => getCurrentFiscalYear(new Date()), []);
-  // Default to full 2025-2026 or current FY (2026-2027) — both have rich data!
+  const [activeMetric, setActiveMetric] = useState<ProductivityMetric>("total");
   const [fiscalYear, setFiscalYear] = useState<number>(currentFY);
   const [periodMode, setPeriodMode] = useState<StatsPeriodMode>("year");
   const [selectedQuarter, setSelectedQuarter] = useState<FiscalQuarter>("Q1");
@@ -91,9 +126,12 @@ export default function SanLuongPage() {
   const [ocrOpen, setOcrOpen] = useState(false);
   const [ocrYear, setOcrYear] = useState<number>(new Date().getFullYear());
   const [ocrMonth, setOcrMonth] = useState<number>(new Date().getMonth() + 1);
+  const [ocrTargetMode, setOcrTargetMode] = useState<OcrTargetMode>("auto");
   const [ocrImageFile, setOcrImageFile] = useState<File | null>(null);
   const [ocrImagePreviewUrl, setOcrImagePreviewUrl] = useState<string | null>(null);
   const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrStage, setOcrStage] = useState<string>("");
+  const [ocrSeconds, setOcrSeconds] = useState<number>(0);
   const [ocrError, setOcrError] = useState<string | null>(null);
   const [ocrSourceInfo, setOcrSourceInfo] = useState<string | null>(null);
   const [customApiKey, setCustomApiKey] = useState<string>(() => getSavedCustomGeminiKey());
@@ -104,18 +142,29 @@ export default function SanLuongPage() {
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Elapsed timer while AI OCR is running
+  useEffect(() => {
+    if (!ocrLoading) {
+      setOcrSeconds(0);
+      return;
+    }
+    const start = Date.now();
+    const id = window.setInterval(() => {
+      setOcrSeconds(Math.round((Date.now() - start) / 100) / 10);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [ocrLoading]);
+
   function showToast(msg: string) {
     setToast(msg);
     setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3800);
   }
 
-  // All 12 months in the chosen fiscal year (for Month picker dropdown)
   const fiscalYearAllMonths = useMemo(
     () => getFiscalMonthsForPeriod({ fiscalYear, mode: "year" }),
     [fiscalYear]
   );
 
-  // Active months for current filter
   const activeMonths = useMemo(
     () =>
       getFiscalMonthsForPeriod({
@@ -128,10 +177,9 @@ export default function SanLuongPage() {
     [fiscalYear, periodMode, selectedMonthYM, selectedQuarter, selectedHalf]
   );
 
-  // Aggregate productivity metrics
   const stats = useMemo(
-    () => aggregateProductivityForMonths(staff, monthlyProductivity, activeMonths, teamFilter),
-    [staff, monthlyProductivity, activeMonths, teamFilter]
+    () => aggregateProductivityForMonths(staff, monthlyProductivity, activeMonths, teamFilter, activeMetric),
+    [staff, monthlyProductivity, activeMonths, teamFilter, activeMetric]
   );
 
   const filteredTableRows = useMemo(() => {
@@ -144,14 +192,12 @@ export default function SanLuongPage() {
     () =>
       stats.rows.slice(0, 12).map((r) => ({
         name: r.staff.full_name,
-        shortName: r.staff.full_name.split(" ").slice(-2).join(" "),
         total: r.total,
         team: TEAM_LABELS[r.staff.team_code],
       })),
     [stats.rows]
   );
 
-  // Rebuild merge preview whenever ocrYear / ocrMonth changes while rawOcrRows exist
   function rebuildPreview(rows: OcrExtractedRow[], year: number, month: number) {
     setPreviewRows(
       buildProductivityMergePreview({
@@ -169,10 +215,11 @@ export default function SanLuongPage() {
     if (!file) return;
     setOcrImageFile(file);
     setOcrError(null);
+    setOcrSourceInfo(null);
     setPreviewRows([]);
     setRawOcrRows([]);
-    const url = URL.createObjectURL(file);
-    setOcrImagePreviewUrl(url);
+    if (ocrImagePreviewUrl) URL.revokeObjectURL(ocrImagePreviewUrl);
+    setOcrImagePreviewUrl(URL.createObjectURL(file));
   }
 
   async function handleRunGeminiOcr() {
@@ -181,12 +228,16 @@ export default function SanLuongPage() {
     setOcrError(null);
     setOcrSourceInfo(null);
     try {
-      const knownNames = staff.filter((s) => s.is_active).map((s) => s.full_name);
-      const data = await extractProductivityFromImage(ocrImageFile, knownNames, customApiKey);
+      const data = await extractProductivityFromImage(
+        ocrImageFile,
+        ocrTargetMode,
+        customApiKey,
+        (stage) => setOcrStage(stage)
+      );
 
       if (data.rows.length === 0) {
         setOcrError(
-          "AI đã đọc ảnh nhưng không tìm thấy dòng họ tên & sản lượng nào. Hãy thử chụp rõ hơn phần bảng số liệu."
+          "AI đã đọc ảnh nhưng không tìm thấy dòng họ tên & sản lượng nào. Hãy thử chụp rõ và thẳng hơn phần bảng số liệu."
         );
         return;
       }
@@ -195,8 +246,9 @@ export default function SanLuongPage() {
       const targetMonth = data.detected_month ?? ocrMonth;
       setOcrYear(targetYear);
       setOcrMonth(targetMonth);
+      const secText = data.elapsed_ms ? ` (${(data.elapsed_ms / 1000).toFixed(1)}s)` : "";
       setOcrSourceInfo(
-        `${data.source_title ? `${data.source_title} • ` : ""}Model: ${data.model_used ?? "gemini-4-hydrogen"} • Đọc được ${data.rows.length} dòng`
+        `${data.source_title ? `${data.source_title} • ` : ""}Đọc được ${data.rows.length} dòng${secText} • Model: ${data.model_used ?? "gemini-3.5-flash-lite"}`
       );
       setRawOcrRows(data.rows);
       rebuildPreview(data.rows, targetYear, targetMonth);
@@ -208,7 +260,42 @@ export default function SanLuongPage() {
       }
     } finally {
       setOcrLoading(false);
+      setOcrStage("");
     }
+  }
+
+  function recomputeRowStatus(row: ProductivityPreviewRow): ProductivityPreviewRow {
+    if (!row.matched_staff_id) {
+      return {
+        ...row,
+        final_value: row.ocr_value,
+        final_lift_value: row.ocr_lift_value,
+        final_shifting_value: row.ocr_shifting_value,
+        status: "unmatched",
+      };
+    }
+    const finalTotal = row.manual_override
+      ? row.ocr_value
+      : Math.max(row.existing_value, row.ocr_value);
+    const finalLift = row.manual_override
+      ? row.ocr_lift_value
+      : Math.max(row.existing_lift_value, row.ocr_lift_value);
+    const finalShift = row.manual_override
+      ? row.ocr_shifting_value
+      : Math.max(row.existing_shifting_value, row.ocr_shifting_value);
+
+    const anyInc =
+      row.ocr_value > row.existing_value ||
+      row.ocr_lift_value > row.existing_lift_value ||
+      row.ocr_shifting_value > row.existing_shifting_value;
+
+    return {
+      ...row,
+      final_value: finalTotal,
+      final_lift_value: finalLift,
+      final_shifting_value: finalShift,
+      status: row.manual_override ? "manual_override" : anyInc ? "increased" : "kept_max",
+    };
   }
 
   function handlePreviewStaffRemap(rowKey: string, newStaffId: string) {
@@ -216,34 +303,32 @@ export default function SanLuongPage() {
     const existingRec = monthlyProductivity.find(
       (r) => r.year === ocrYear && r.month === ocrMonth && r.staff_id === newStaffId
     );
-    const existingVal = existingRec ? Number(existingRec.productivity_value) || 0 : 0;
 
     setPreviewRows((prev) =>
       prev.map((row) => {
         if (row.rowKey !== rowKey) return row;
         if (!found) {
-          return {
+          return recomputeRowStatus({
             ...row,
             matched_staff_id: null,
             matched_staff_name: null,
             matched_team_code: null,
             existing_value: 0,
-            final_value: row.ocr_value,
-            status: "unmatched",
+            existing_lift_value: 0,
+            existing_shifting_value: 0,
             include: false,
-          };
+          });
         }
-        const isInc = row.ocr_value > existingVal;
-        return {
+        return recomputeRowStatus({
           ...row,
           matched_staff_id: found.id,
           matched_staff_name: found.full_name,
           matched_team_code: found.team_code,
-          existing_value: existingVal,
-          final_value: row.manual_override ? row.ocr_value : Math.max(existingVal, row.ocr_value),
-          status: row.manual_override ? "manual_override" : isInc ? "increased" : "kept_max",
+          existing_value: Number(existingRec?.productivity_value) || 0,
+          existing_lift_value: Number(existingRec?.lift_value) || 0,
+          existing_shifting_value: Number(existingRec?.shifting_value) || 0,
           include: true,
-        };
+        });
       })
     );
   }
@@ -252,33 +337,21 @@ export default function SanLuongPage() {
     setPreviewRows((prev) =>
       prev.map((row) => {
         if (row.rowKey !== rowKey || !row.matched_staff_id) return row;
-        const nextOverride = !row.manual_override;
-        const finalVal = nextOverride ? row.ocr_value : Math.max(row.existing_value, row.ocr_value);
-        const status = nextOverride
-          ? "manual_override"
-          : row.ocr_value > row.existing_value
-          ? "increased"
-          : "kept_max";
-        return { ...row, manual_override: nextOverride, final_value: finalVal, status };
+        return recomputeRowStatus({ ...row, manual_override: !row.manual_override });
       })
     );
   }
 
-  function handleEditOcrValue(rowKey: string, nextVal: number) {
+  function handleEditOcrMetricValue(
+    rowKey: string,
+    field: "ocr_value" | "ocr_lift_value" | "ocr_shifting_value",
+    nextVal: number
+  ) {
     const safeVal = Math.max(0, Number.isFinite(nextVal) ? nextVal : 0);
     setPreviewRows((prev) =>
       prev.map((row) => {
         if (row.rowKey !== rowKey) return row;
-        if (!row.matched_staff_id) {
-          return { ...row, ocr_value: safeVal, final_value: safeVal };
-        }
-        const finalVal = row.manual_override ? safeVal : Math.max(row.existing_value, safeVal);
-        const status = row.manual_override
-          ? "manual_override"
-          : safeVal > row.existing_value
-          ? "increased"
-          : "kept_max";
-        return { ...row, ocr_value: safeVal, final_value: finalVal, status };
+        return recomputeRowStatus({ ...row, [field]: safeVal });
       })
     );
   }
@@ -329,28 +402,32 @@ export default function SanLuongPage() {
         STT: idx + 1,
         "Họ và tên": row.staff.full_name,
         Ca: TEAM_LABELS[row.staff.team_code],
+        "Loại sản lượng": PRODUCTIVITY_METRIC_LABELS[activeMetric],
       };
       for (const m of activeMonths) {
         const key = `${m.year}-${String(m.month).padStart(2, "0")}`;
         obj[m.label] = row.monthlyValues[key] ?? 0;
       }
-      obj["Tổng sản lượng kỳ"] = row.total;
+      obj[`Tổng ${PRODUCTIVITY_METRIC_LABELS[activeMetric]}`] = row.total;
       return obj;
     });
 
     const ws = XLSX.utils.json_to_sheet(exportData);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "SanLuongRTG");
-    XLSX.writeFile(wb, `ThongKe_SanLuong_RTG_FY${fiscalYear}_${periodMode}.xlsx`);
+    XLSX.writeFile(wb, `SanLuong_${activeMetric}_RTG_FY${fiscalYear}_${periodMode}.xlsx`);
   }
 
+  const activeBarColor =
+    activeMetric === "lift" ? "#1D63DC" : activeMetric === "shifting" ? "#0F8C8C" : "#0F295C";
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
       {/* Header Row */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-extrabold text-[#0F295C] tracking-tight flex items-center gap-2">
-            <BarChart3 className="h-6 w-6 text-teal-600" aria-hidden="true" />
+          <h1 className="text-xl sm:text-2xl font-extrabold text-[#0F295C] tracking-tight flex items-center gap-2">
+            <BarChart3 className="h-6 w-6 text-teal-600 shrink-0" aria-hidden="true" />
             THỐNG KÊ SẢN LƯỢNG
           </h1>
           <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -360,7 +437,7 @@ export default function SanLuongPage() {
             </Badge>
             {stats.latestMonthWithData && (
               <span className="text-xs font-semibold text-slate-500">
-                Dữ liệu kỳ này đã cập nhật đến{" "}
+                Cập nhật đến{" "}
                 <strong className="text-[#0F295C]">{stats.latestMonthWithData.fullLabel}</strong>
               </span>
             )}
@@ -370,17 +447,48 @@ export default function SanLuongPage() {
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="default" onClick={() => setOcrOpen(true)}>
             <Upload className="h-4 w-4" aria-hidden="true" />
-            Tải ảnh sản lượng tuần (AI OCR)
+            Tải ảnh sản lượng (AI OCR)
           </Button>
-          <Button variant="outline" onClick={() => setHistoryModalOpen(true)}>
+          <Button variant="outline" size="sm" onClick={() => setHistoryModalOpen(true)}>
             <History className="h-4 w-4" aria-hidden="true" />
-            Lịch sử nhập ({productivityBatches.length})
+            Lịch sử ({productivityBatches.length})
           </Button>
-          <Button variant="outline" onClick={handleExportExcel}>
+          <Button variant="outline" size="sm" onClick={handleExportExcel}>
             <Download className="h-4 w-4" aria-hidden="true" />
             Xuất Excel
           </Button>
         </div>
+      </div>
+
+      {/* 3 Metric Switcher Buttons: Sản lượng Tổng / Sản lượng Nâng hạ / Sản lượng Đảo chuyển */}
+      <div
+        role="tablist"
+        aria-label="Chọn loại sản lượng thống kê"
+        className="grid grid-cols-3 gap-2 sm:gap-3"
+      >
+        {METRIC_BUTTONS.map((btn) => {
+          const Icon = btn.icon;
+          const selected = activeMetric === btn.id;
+          return (
+            <button
+              key={btn.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => setActiveMetric(btn.id)}
+              className={cn(
+                "min-h-12 sm:min-h-13 rounded-2xl border-2 px-2.5 sm:px-4 py-2 text-xs sm:text-sm font-extrabold transition-all flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer",
+                selected
+                  ? btn.activeClass
+                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+              )}
+            >
+              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">{btn.label}</span>
+              <span className="sm:hidden">{btn.shortLabel}</span>
+            </button>
+          );
+        })}
       </div>
 
       {toast && (
@@ -395,11 +503,11 @@ export default function SanLuongPage() {
 
       {/* Fiscal Operating Year Filter Panel (T10 năm trước -> hết T9 năm nay) */}
       <Card>
-        <CardContent className="p-4 space-y-3.5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+        <CardContent className="p-3.5 sm:p-4 space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">
-                Chu kỳ năm vận hành:
+                Chu kỳ năm:
               </span>
               <select
                 aria-label="Chọn chu kỳ năm vận hành"
@@ -419,11 +527,10 @@ export default function SanLuongPage() {
               </select>
             </div>
 
-            {/* 4 Period Mode Tabs */}
             <div
               role="tablist"
               aria-label="Chế độ lọc kỳ thống kê"
-              className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-slate-100 p-1 rounded-xl"
+              className="grid grid-cols-2 sm:grid-cols-4 gap-1 bg-slate-100 p-1 rounded-xl"
             >
               {(
                 [
@@ -440,7 +547,7 @@ export default function SanLuongPage() {
                   aria-selected={periodMode === tab.id}
                   onClick={() => setPeriodMode(tab.id)}
                   className={cn(
-                    "rtg-tab min-h-9 rounded-lg px-3 text-xs font-bold transition-all cursor-pointer",
+                    "rtg-tab min-h-9 rounded-lg px-2.5 text-xs font-bold transition-all cursor-pointer",
                     periodMode === tab.id
                       ? "bg-blue-600 text-white shadow-xs"
                       : "text-slate-700 hover:bg-white/80"
@@ -452,7 +559,6 @@ export default function SanLuongPage() {
             </div>
           </div>
 
-          {/* Sub-selectors for Month / Quarter / 6-Month */}
           {periodMode === "month" && (
             <div className="flex flex-wrap gap-1.5 pt-1">
               {fiscalYearAllMonths.map((ym) => {
@@ -538,9 +644,9 @@ export default function SanLuongPage() {
           <CardContent className="p-4 sm:p-5">
             <div className="text-xs font-bold uppercase tracking-wide text-blue-200 flex items-center gap-1.5">
               <TrendingUp className="h-4 w-4" aria-hidden="true" />
-              Tổng sản lượng kỳ đang xem
+              {PRODUCTIVITY_METRIC_LABELS[activeMetric]}
             </div>
-            <div className="mt-2 text-3xl font-extrabold tracking-tight">
+            <div className="mt-2 text-2xl sm:text-3xl font-extrabold tracking-tight">
               {formatNumber(stats.totalValue)}
             </div>
             <div className="mt-1 text-xs text-blue-100/80">
@@ -556,7 +662,7 @@ export default function SanLuongPage() {
             <div className="text-xs font-bold uppercase tracking-wide text-slate-500">
               Bình quân / nhân sự
             </div>
-            <div className="mt-2 text-3xl font-extrabold text-[#0F295C]">
+            <div className="mt-2 text-2xl sm:text-3xl font-extrabold text-[#0F295C]">
               {formatNumber(stats.averagePerStaff)}
             </div>
             <div className="mt-1 text-xs font-medium text-slate-500">
@@ -569,9 +675,9 @@ export default function SanLuongPage() {
           <CardContent className="p-4 sm:p-5">
             <div className="text-xs font-bold uppercase tracking-wide text-amber-700 flex items-center gap-1.5">
               <Award className="h-4 w-4" aria-hidden="true" />
-              Dẫn đầu sản lượng (Top 1)
+              Dẫn đầu ({PRODUCTIVITY_METRIC_LABELS[activeMetric]})
             </div>
-            <div className="mt-2 text-lg font-extrabold text-slate-900 truncate">
+            <div className="mt-2 text-base sm:text-lg font-extrabold text-slate-900 truncate">
               {stats.topStaff ? stats.topStaff.staff.full_name : "Chưa có dữ liệu"}
             </div>
             <div className="mt-1 flex items-center gap-2">
@@ -588,7 +694,7 @@ export default function SanLuongPage() {
         <Card>
           <CardContent className="p-4 sm:p-5">
             <div className="text-xs font-bold uppercase tracking-wide text-slate-500 mb-2">
-              Tổng sản lượng theo từng Ca
+              Theo từng Ca ({PRODUCTIVITY_METRIC_LABELS[activeMetric]})
             </div>
             <div className="space-y-1.5">
               {TEAM_CODES.map((tc) => (
@@ -606,29 +712,31 @@ export default function SanLuongPage() {
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Top 12 nhân sự dẫn đầu sản lượng</CardTitle>
+            <CardTitle className="text-base">
+              Top 12 nhân sự — {PRODUCTIVITY_METRIC_LABELS[activeMetric]}
+            </CardTitle>
             <CardDescription>Xếp hạng từ cao xuống thấp theo kỳ đang lọc</CardDescription>
           </CardHeader>
-          <CardContent className="h-80 pt-2">
+          <CardContent className="h-72 sm:h-80 pt-2">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={topRankingChartData}
                 layout="vertical"
-                margin={{ top: 4, right: 20, left: 10, bottom: 4 }}
+                margin={{ top: 4, right: 16, left: 4, bottom: 4 }}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                 <XAxis type="number" tick={{ fontSize: 11, fill: "#475569" }} />
                 <YAxis
                   type="category"
                   dataKey="name"
-                  width={135}
+                  width={120}
                   tick={{ fontSize: 11, fill: "#0F172A", fontWeight: 600 }}
                 />
                 <Tooltip
-                  formatter={(value: number) => [formatNumber(value), "Sản lượng"]}
+                  formatter={(value: number) => [formatNumber(value), PRODUCTIVITY_METRIC_LABELS[activeMetric]]}
                   contentStyle={{ borderRadius: 12, borderColor: "#CBD5E1" }}
                 />
-                <Bar dataKey="total" fill="#1D63DC" radius={[0, 6, 6, 0]} />
+                <Bar dataKey="total" fill={activeBarColor} radius={[0, 6, 6, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </CardContent>
@@ -636,15 +744,14 @@ export default function SanLuongPage() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">So sánh sản lượng theo Tháng & Ca (Ca 1 / Ca 2 / Ca 3)</CardTitle>
-            <CardDescription>Diễn biến tổng sản lượng các ca trong chu kỳ đang xem</CardDescription>
+            <CardTitle className="text-base">
+              So sánh theo Tháng & Ca — {PRODUCTIVITY_METRIC_LABELS[activeMetric]}
+            </CardTitle>
+            <CardDescription>Diễn biến sản lượng 3 ca trong chu kỳ đang xem</CardDescription>
           </CardHeader>
-          <CardContent className="h-80 pt-2">
+          <CardContent className="h-72 sm:h-80 pt-2">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={stats.monthlyTotals}
-                margin={{ top: 8, right: 16, left: 0, bottom: 4 }}
-              >
+              <BarChart data={stats.monthlyTotals} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                 <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} />
                 <YAxis tick={{ fontSize: 11, fill: "#475569" }} />
@@ -666,11 +773,13 @@ export default function SanLuongPage() {
       <Card>
         <CardHeader className="flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100">
           <div>
-            <CardTitle>Bảng tổng hợp sản lượng nhân sự ({filteredTableRows.length})</CardTitle>
-            <CardDescription>Chi tiết từng tháng trong kỳ và tổng sản lượng lũy kế</CardDescription>
+            <CardTitle>
+              Bảng chi tiết {PRODUCTIVITY_METRIC_LABELS[activeMetric]} ({filteredTableRows.length})
+            </CardTitle>
+            <CardDescription>Số liệu từng tháng trong kỳ và tổng lũy kế</CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
+            <div className="relative flex-1 sm:flex-none">
               <Search
                 className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
                 aria-hidden="true"
@@ -680,11 +789,11 @@ export default function SanLuongPage() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Tìm họ tên..."
-                className="min-h-10 w-48 sm:w-56 rounded-xl border border-slate-300 pl-9 pr-3 text-xs font-medium"
+                className="min-h-10 w-full sm:w-52 rounded-xl border border-slate-300 pl-9 pr-3 text-sm font-medium"
               />
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               {(["ALL", ...TEAM_CODES] as const).map((tc) => (
                 <button
                   key={tc}
@@ -720,7 +829,7 @@ export default function SanLuongPage() {
               <thead>
                 <tr className="bg-slate-50 text-xs font-bold uppercase tracking-wide text-slate-600">
                   <th className="py-3 px-3 border-b border-slate-200 w-12">STT</th>
-                  <th className="py-3 px-3 border-b border-slate-200 min-w-44">Họ và tên</th>
+                  <th className="py-3 px-3 border-b border-slate-200 min-w-40">Họ và tên</th>
                   <th className="py-3 px-3 border-b border-slate-200 w-20">Ca</th>
                   {activeMonths.map((m) => (
                     <th key={`${m.year}-${m.month}`} className="py-3 px-3 border-b border-slate-200 text-right min-w-20">
@@ -763,18 +872,18 @@ export default function SanLuongPage() {
       </Card>
 
       {/* =================================================================== */}
-      {/* MODAL: AI OCR UPLOAD & KEEP-MAX DIFF PREVIEW                        */}
+      {/* MODAL: AI OCR UPLOAD & KEEP-MAX DIFF PREVIEW (3 METRICS)            */}
       {/* =================================================================== */}
       <ModalDialog
         open={ocrOpen}
         onClose={() => setOcrOpen(false)}
         title="Cập nhật sản lượng từ ảnh bảng tuần (AI OCR)"
-        description="Hệ thống tự động giữ giá trị lớn nhất MAX trong cùng 1 tháng — không bao giờ ghi đè giảm sản lượng nếu lỡ tải nhầm ảnh tuần cũ."
-        className="w-[min(96vw,60rem)]"
+        description="Hệ thống tự động trích xuất nhanh và giữ giá trị lớn nhất MAX trong cùng 1 tháng cho từng chỉ số Tổng, Nâng hạ và Đảo chuyển."
+        className="w-[min(96vw,64rem)]"
       >
         <div className="space-y-4">
-          {/* Month/Year Selector + Image Upload */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 rounded-2xl bg-slate-50 border border-slate-200 p-3.5">
+          {/* Month/Year + Target Metric + Image Picker */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-2xl bg-slate-50 border border-slate-200 p-3.5">
             <div>
               <label htmlFor="ocr-month" className="block text-xs font-bold uppercase text-slate-500 mb-1">
                 Tháng áp dụng
@@ -796,6 +905,7 @@ export default function SanLuongPage() {
                 ))}
               </select>
             </div>
+
             <div>
               <label htmlFor="ocr-year" className="block text-xs font-bold uppercase text-slate-500 mb-1">
                 Năm áp dụng
@@ -817,7 +927,25 @@ export default function SanLuongPage() {
                 ))}
               </select>
             </div>
-            <div className="flex items-end gap-2">
+
+            <div>
+              <label htmlFor="ocr-target" className="block text-xs font-bold uppercase text-slate-500 mb-1">
+                Loại bảng trong ảnh
+              </label>
+              <select
+                id="ocr-target"
+                value={ocrTargetMode}
+                onChange={(e) => setOcrTargetMode(e.target.value as OcrTargetMode)}
+                className="w-full min-h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-[#0F295C]"
+              >
+                <option value="auto">Tự đọc cả 3 cột (Tổng / Nâng hạ / Đảo)</option>
+                <option value="total">Chỉ Sản lượng Tổng</option>
+                <option value="lift">Chỉ Sản lượng Nâng hạ</option>
+                <option value="shifting">Chỉ Sản lượng Đảo chuyển</option>
+              </select>
+            </div>
+
+            <div className="flex items-end">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -825,42 +953,16 @@ export default function SanLuongPage() {
                 className="hidden"
                 onChange={handleSelectOcrFile}
               />
-              <Button
-                variant="outline"
-                className="w-full"
-                onClick={() => fileInputRef.current?.click()}
-              >
+              <Button variant="outline" className="w-full" onClick={() => fileInputRef.current?.click()}>
                 <Camera className="h-4 w-4" aria-hidden="true" />
                 {ocrImageFile ? "Đổi ảnh khác" : "Chọn / Chụp ảnh"}
               </Button>
             </div>
           </div>
 
-          {/* Selected Image Preview + Action Buttons */}
-          {ocrImagePreviewUrl && (
-            <div className="flex flex-col sm:flex-row items-center gap-3 rounded-2xl border border-blue-200 bg-blue-50/40 p-3">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={ocrImagePreviewUrl}
-                alt="Ảnh bảng sản lượng đã chọn"
-                className="h-24 w-36 object-cover rounded-xl border border-slate-200 bg-white"
-              />
-              <div className="flex-1 text-center sm:text-left">
-                <p className="text-sm font-bold text-slate-900 truncate">{ocrImageFile?.name}</p>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Bấm nút bên cạnh để Gemini Vision trích xuất tự động danh sách nhân sự & sản lượng.
-                </p>
-              </div>
-              <Button onClick={() => void handleRunGeminiOcr()} disabled={ocrLoading}>
-                <Sparkles className="h-4 w-4" aria-hidden="true" />
-                {ocrLoading ? "AI đang đọc ảnh..." : "Trích xuất bằng AI OCR"}
-              </Button>
-            </div>
-          )}
-
-          {/* Optional Gemini API Key Configuration (if not injected by Google AI Studio) */}
+          {/* Gemini API Key Status / Override */}
           <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs space-y-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-slate-600">
                 Trạng thái khóa Gemini OCR:{" "}
                 {resolveGeminiApiKey(customApiKey) ? (
@@ -884,7 +986,7 @@ export default function SanLuongPage() {
                   value={customApiKey}
                   onChange={(e) => setCustomApiKey(e.target.value)}
                   placeholder="Dán GEMINI_API_KEY (lấy tại aistudio.google.com/apikey)..."
-                  className="flex-1 min-h-9 rounded-lg border border-slate-300 px-3 text-xs font-mono"
+                  className="flex-1 min-h-10 rounded-lg border border-slate-300 px-3 text-sm font-mono"
                 />
                 <Button
                   variant="outline"
@@ -902,6 +1004,33 @@ export default function SanLuongPage() {
             )}
           </div>
 
+          {/* Selected Image Preview + Run OCR Button */}
+          {ocrImagePreviewUrl && (
+            <div className="flex flex-col sm:flex-row items-center gap-3 rounded-2xl border border-blue-200 bg-blue-50/40 p-3">
+              <img
+                src={ocrImagePreviewUrl}
+                alt="Ảnh bảng sản lượng đã chọn"
+                className="h-24 w-36 object-cover rounded-xl border border-slate-200 bg-white shrink-0"
+              />
+              <div className="flex-1 text-center sm:text-left min-w-0">
+                <p className="text-sm font-bold text-slate-900 truncate">{ocrImageFile?.name}</p>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {ocrLoading
+                    ? `${ocrStage || "Đang xử lý..."} (${ocrSeconds.toFixed(1)}s)`
+                    : "Bấm nút bên cạnh để Gemini trích xuất nhanh số liệu Tổng, Nâng hạ & Đảo chuyển."}
+                </p>
+              </div>
+              <Button onClick={() => void handleRunGeminiOcr()} disabled={ocrLoading} className="w-full sm:w-auto">
+                {ocrLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                )}
+                {ocrLoading ? `Đang đọc (${ocrSeconds.toFixed(1)}s)...` : "Trích xuất bằng AI OCR"}
+              </Button>
+            </div>
+          )}
+
           {ocrError && (
             <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs font-semibold text-red-800 flex items-start gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" aria-hidden="true" />
@@ -915,7 +1044,7 @@ export default function SanLuongPage() {
             </div>
           )}
 
-          {/* Keep-MAX Comparison Preview Table */}
+          {/* Keep-MAX Comparison Preview Table (Tổng / Nâng hạ / Đảo chuyển) */}
           {previewRows.length > 0 && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
@@ -923,10 +1052,10 @@ export default function SanLuongPage() {
                   ● Xanh lá: Tăng số liệu mới
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 text-slate-700 px-2.5 py-0.5">
-                  ● Xám: Giữ MAX cũ (lớn hơn ảnh mới)
+                  ● Xám: Giữ MAX cũ
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-900 px-2.5 py-0.5">
-                  ● Vàng: Chưa khớp rõ (chọn lại nhân sự)
+                  ● Vàng: Chưa khớp tên
                 </span>
               </div>
 
@@ -934,11 +1063,11 @@ export default function SanLuongPage() {
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 font-bold text-slate-600 sticky top-0 z-10">
                     <tr>
-                      <th className="p-2.5">Tên AI đọc được</th>
-                      <th className="p-2.5 min-w-44">Khớp nhân sự hệ thống</th>
-                      <th className="p-2.5 text-right">Đang lưu T{ocrMonth}</th>
-                      <th className="p-2.5 text-right">Ảnh mới</th>
-                      <th className="p-2.5 text-right">Giá trị sẽ lưu</th>
+                      <th className="p-2.5">Tên AI đọc</th>
+                      <th className="p-2.5 min-w-40">Nhân sự khớp</th>
+                      <th className="p-2.5 text-right">Tổng (Lưu)</th>
+                      <th className="p-2.5 text-right">Nâng hạ (Lưu)</th>
+                      <th className="p-2.5 text-right">Đảo chuyển (Lưu)</th>
                       <th className="p-2.5 text-center">Trạng thái</th>
                       <th className="p-2.5 text-center">Ghi đè</th>
                     </tr>
@@ -954,9 +1083,8 @@ export default function SanLuongPage() {
                           row.status === "manual_override" && "bg-blue-50/70"
                         )}
                       >
-                        <td className="p-2.5 font-semibold text-slate-800">
-                          <div>{row.ocr_name}</div>
-                          {row.raw_note && <div className="text-[10px] text-slate-500">{row.raw_note}</div>}
+                        <td className="p-2.5 font-semibold text-slate-800 whitespace-nowrap">
+                          {row.ocr_name}
                         </td>
                         <td className="p-2.5">
                           <select
@@ -970,7 +1098,7 @@ export default function SanLuongPage() {
                                 : "border-amber-400 bg-amber-100/70 text-amber-950"
                             )}
                           >
-                            <option value="">— Chưa khớp (chọn nhân sự) —</option>
+                            <option value="">— Chọn nhân sự —</option>
                             {staff
                               .filter((s) => s.is_active)
                               .sort((a, b) => a.full_name.localeCompare(b.full_name, "vi"))
@@ -981,26 +1109,63 @@ export default function SanLuongPage() {
                               ))}
                           </select>
                         </td>
-                        <td className="p-2.5 text-right tabular-nums font-semibold text-slate-600">
-                          {formatNumber(row.existing_value)}
+                        <td className="p-2.5 text-right whitespace-nowrap">
+                          <div className="flex flex-col items-end gap-0.5">
+                            <input
+                              type="number"
+                              min={0}
+                              value={row.ocr_value}
+                              onChange={(e) =>
+                                handleEditOcrMetricValue(row.rowKey, "ocr_value", Number(e.target.value))
+                              }
+                              className="w-18 rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-right text-xs font-bold tabular-nums"
+                            />
+                            <span className="text-[10px] font-bold text-[#0F295C]">
+                              → {formatNumber(row.final_value)}
+                            </span>
+                          </div>
                         </td>
-                        <td className="p-2.5 text-right">
-                          <input
-                            type="number"
-                            min={0}
-                            value={row.ocr_value}
-                            onChange={(e) => handleEditOcrValue(row.rowKey, Number(e.target.value))}
-                            className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums"
-                          />
+                        <td className="p-2.5 text-right whitespace-nowrap">
+                          <div className="flex flex-col items-end gap-0.5">
+                            <input
+                              type="number"
+                              min={0}
+                              value={row.ocr_lift_value}
+                              onChange={(e) =>
+                                handleEditOcrMetricValue(row.rowKey, "ocr_lift_value", Number(e.target.value))
+                              }
+                              className="w-18 rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-right text-xs font-bold tabular-nums"
+                            />
+                            <span className="text-[10px] font-bold text-blue-700">
+                              → {formatNumber(row.final_lift_value)}
+                            </span>
+                          </div>
                         </td>
-                        <td className="p-2.5 text-right tabular-nums font-extrabold text-[#0F295C]">
-                          {formatNumber(row.final_value)}
+                        <td className="p-2.5 text-right whitespace-nowrap">
+                          <div className="flex flex-col items-end gap-0.5">
+                            <input
+                              type="number"
+                              min={0}
+                              value={row.ocr_shifting_value}
+                              onChange={(e) =>
+                                handleEditOcrMetricValue(
+                                  row.rowKey,
+                                  "ocr_shifting_value",
+                                  Number(e.target.value)
+                                )
+                              }
+                              className="w-18 rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-right text-xs font-bold tabular-nums"
+                            />
+                            <span className="text-[10px] font-bold text-teal-700">
+                              → {formatNumber(row.final_shifting_value)}
+                            </span>
+                          </div>
                         </td>
                         <td className="p-2.5 text-center">
                           {row.status === "increased" && <Badge variant="success">Tăng mới</Badge>}
-                          {row.status === "kept_max" && <Badge variant="muted">Giữ MAX cũ</Badge>}
+                          {row.status === "kept_max" && <Badge variant="muted">Giữ MAX</Badge>}
                           {row.status === "unmatched" && <Badge variant="warning">Chưa khớp</Badge>}
-                          {row.status === "manual_override" && <Badge variant="default">Ghi đè tay</Badge>}
+                          {row.status === "manual_override" && <Badge variant="default">Ghi đè</Badge>}
                         </td>
                         <td className="p-2.5 text-center">
                           <input
@@ -1026,7 +1191,7 @@ export default function SanLuongPage() {
                   <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                   {savingBatch
                     ? "Đang lưu..."
-                    : `Lưu vào Tháng ${ocrMonth}/${ocrYear} (${
+                    : `Lưu Tháng ${ocrMonth}/${ocrYear} (${
                         previewRows.filter((r) => r.include && r.matched_staff_id).length
                       } dòng)`}
                 </Button>
@@ -1036,9 +1201,7 @@ export default function SanLuongPage() {
         </div>
       </ModalDialog>
 
-      {/* =================================================================== */}
-      {/* MODAL: LỊCH SỬ UPLOAD & HOÀN TÁC (UNDO SNAPSHOT)                    */}
-      {/* =================================================================== */}
+      {/* MODAL: LỊCH SỬ UPLOAD & HOÀN TÁC */}
       <ModalDialog
         open={historyModalOpen}
         onClose={() => setHistoryModalOpen(false)}

@@ -121,10 +121,17 @@ CREATE TABLE IF NOT EXISTS public.rtg_ops_monthly_productivity (
   month INTEGER NOT NULL CHECK (month >= 1 AND month <= 12),
   staff_id UUID NOT NULL REFERENCES public.rtg_ops_staff(id) ON DELETE CASCADE,
   productivity_value NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (productivity_value >= 0),
+  lift_value NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (lift_value >= 0),
+  shifting_value NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (shifting_value >= 0),
   last_batch_id UUID NULL REFERENCES public.rtg_ops_productivity_batches(id) ON DELETE SET NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (year, month, staff_id)
 );
+
+ALTER TABLE public.rtg_ops_monthly_productivity
+  ADD COLUMN IF NOT EXISTS lift_value NUMERIC(12, 2) NOT NULL DEFAULT 0;
+ALTER TABLE public.rtg_ops_monthly_productivity
+  ADD COLUMN IF NOT EXISTS shifting_value NUMERIC(12, 2) NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS idx_rtg_ops_monthly_prod_ym ON public.rtg_ops_monthly_productivity(year, month);
 

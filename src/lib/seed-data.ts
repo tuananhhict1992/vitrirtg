@@ -262,12 +262,18 @@ export function buildSeedProductivity(): MonthlyProductivity[] {
 
   SEED_STAFF.forEach((staff, sIdx) => {
     months.forEach(([year, month], mIdx) => {
+      const total = deterministicProductivity(sIdx, mIdx);
+      const liftRatio = 0.68 + ((sIdx + mIdx) % 9) * 0.01;
+      const lift = Math.round(total * liftRatio);
+      const shifting = Math.max(0, total - lift);
       records.push({
         id: `seed-prod-${year}-${month}-${staff.id}`,
         year,
         month,
         staff_id: staff.id,
-        productivity_value: deterministicProductivity(sIdx, mIdx),
+        productivity_value: total,
+        lift_value: lift,
+        shifting_value: shifting,
         updated_at: "2026-12-20T10:00:00.000Z",
       });
     });

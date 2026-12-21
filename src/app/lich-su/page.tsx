@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ModalDialog } from "@/components/ui/dialog";
-import { ShiftExportBoard } from "@/components/shift-export-board";
+import { ScaledBoardPreview } from "@/components/scaled-board-preview";
 import { ShiftNoteDisplay } from "@/components/rich-note-editor";
 import { isShiftNoteEmpty } from "@/lib/note-format";
 import type { ShiftRecord } from "@/types/rtg";
@@ -159,16 +159,14 @@ export default function LichSuPage() {
                 {exporting ? "Đang xuất..." : "Tải file PNG"}
               </Button>
             </div>
-            <div className="overflow-x-auto pb-2">
-              <ShiftExportBoard
-                ref={boardRef}
-                teamCode={previewShift.team_code}
-                shiftType={previewShift.shift_type}
-                shiftDate={previewShift.shift_date}
-                assignments={previewShift.assignments_snapshot}
-                note={previewShift.note}
-              />
-            </div>
+            <ScaledBoardPreview
+              boardRef={boardRef}
+              teamCode={previewShift.team_code}
+              shiftType={previewShift.shift_type}
+              shiftDate={previewShift.shift_date}
+              assignments={previewShift.assignments_snapshot}
+              note={previewShift.note}
+            />
           </div>
         )}
       </ModalDialog>

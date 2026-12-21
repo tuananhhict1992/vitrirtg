@@ -2,6 +2,7 @@ export type TeamCode = "CA_1" | "CA_2" | "CA_3";
 export type ShiftType = "day" | "night";
 export type PeriodType = "first_half" | "second_half";
 export type VehicleStatus = "active" | "maintenance";
+export type ProductivityMetric = "total" | "lift" | "shifting";
 
 export interface StaffMember {
   id: string;
@@ -68,14 +69,18 @@ export interface MonthlyProductivity {
   year: number;
   month: number; // 1..12
   staff_id: string;
-  productivity_value: number;
+  productivity_value: number; // Sản lượng Tổng
+  lift_value?: number; // Sản lượng Nâng hạ
+  shifting_value?: number; // Sản lượng Đảo chuyển
   last_batch_id?: string | null;
   updated_at?: string;
 }
 
 export interface OcrExtractedRow {
   employee_name: string;
-  productivity_value: number;
+  productivity_value: number; // Tổng
+  lift_value?: number; // Nâng hạ
+  shifting_value?: number; // Đảo chuyển
   raw_note?: string;
   confidence: number; // 0..1
 }
@@ -85,6 +90,7 @@ export interface OcrApiResponse {
   detected_month: number | null;
   source_title?: string;
   model_used?: string;
+  elapsed_ms?: number;
   rows: OcrExtractedRow[];
 }
 
@@ -104,14 +110,20 @@ export type ProductivityDiffStatus = "increased" | "kept_max" | "unmatched" | "m
 export interface ProductivityPreviewRow {
   rowKey: string;
   ocr_name: string;
-  ocr_value: number;
+  ocr_value: number; // Tổng mới từ ảnh
+  ocr_lift_value: number; // Nâng hạ mới từ ảnh
+  ocr_shifting_value: number; // Đảo chuyển mới từ ảnh
   raw_note?: string;
   confidence: number;
   matched_staff_id: string | null;
   matched_staff_name: string | null;
   matched_team_code: TeamCode | null;
-  existing_value: number;
-  final_value: number;
+  existing_value: number; // Tổng đang lưu
+  existing_lift_value: number; // Nâng hạ đang lưu
+  existing_shifting_value: number; // Đảo chuyển đang lưu
+  final_value: number; // Tổng sẽ lưu (Keep-MAX)
+  final_lift_value: number; // Nâng hạ sẽ lưu (Keep-MAX)
+  final_shifting_value: number; // Đảo chuyển sẽ lưu (Keep-MAX)
   status: ProductivityDiffStatus;
   manual_override: boolean;
   include: boolean;

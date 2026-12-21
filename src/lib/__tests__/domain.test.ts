@@ -287,6 +287,57 @@ describe("3. AI OCR khớp tên & quy tắc Keep-MAX trong cùng 1 tháng", () =
     assert.equal(recTuan.productivity_value, 500, "Phải giữ MAX = 500, không được giảm xuống 310");
     assert.equal(recQuangB.productivity_value, 615, "Phải cập nhật tăng lên 615");
   });
+
+  it("Hỗ trợ Keep-MAX độc lập và lọc riêng cho 3 chỉ số: Tổng, Nâng hạ, Đảo chuyển", () => {
+    const tuan = SEED_STAFF.find((s) => s.full_name === "Phạm Như Tuấn")!;
+    const p1 = buildProductivityMergePreview({
+      ocrRows: [
+        {
+          employee_name: "Phạm Như Tuấn",
+          productivity_value: 500,
+          lift_value: 360,
+          shifting_value: 140,
+          confidence: 0.98,
+        },
+      ],
+      staffList: SEED_STAFF,
+      existingRecords: [],
+      year: 2026,
+      month: 12,
+    });
+    const r1 = applyProductivityMerge([], p1, 2026, 12, "b1");
+
+    // Đợt 2: Nâng hạ tăng (400 > 360), nhưng Đảo chuyển nhỏ hơn (100 < 140) -> giữ MAX từng cột
+    const p2 = buildProductivityMergePreview({
+      ocrRows: [
+        {
+          employee_name: "Phạm Như Tuấn",
+          productivity_value: 480,
+          lift_value: 400,
+          shifting_value: 100,
+          confidence: 0.98,
+        },
+      ],
+      staffList: SEED_STAFF,
+      existingRecords: r1,
+      year: 2026,
+      month: 12,
+    });
+    const r2 = applyProductivityMerge(r1, p2, 2026, 12, "b2");
+    const rec = r2.find((x) => x.staff_id === tuan.id)!;
+    assert.equal(rec.productivity_value, 500);
+    assert.equal(rec.lift_value, 400);
+    assert.equal(rec.shifting_value, 140);
+
+    const decMonths = getFiscalMonthsForPeriod({
+      fiscalYear: 2027,
+      mode: "month",
+      selectedMonth: { year: 2026, month: 12 },
+    });
+    assert.equal(aggregateProductivityForMonths(SEED_STAFF, r2, decMonths, "ALL", "total").totalValue, 500);
+    assert.equal(aggregateProductivityForMonths(SEED_STAFF, r2, decMonths, "ALL", "lift").totalValue, 400);
+    assert.equal(aggregateProductivityForMonths(SEED_STAFF, r2, decMonths, "ALL", "shifting").totalValue, 140);
+  });
 });
 
 describe("4. Chu kỳ năm vận hành (Tháng 10 năm trước -> hết Tháng 9 năm nay)", () => {

@@ -25,7 +25,7 @@ export default defineConfig(({ mode }) => {
       "process.env.API_KEY": JSON.stringify(geminiKey),
       "process.env.GEMINI_API_KEY": JSON.stringify(geminiKey),
       "process.env.GEMINI_OCR_MODEL": JSON.stringify(
-        env.GEMINI_OCR_MODEL || env.VITE_GEMINI_OCR_MODEL || "gemini-4-hydrogen"
+        env.GEMINI_OCR_MODEL || env.VITE_GEMINI_OCR_MODEL || "gemini-3.5-flash-lite"
       ),
       "process.env.VITE_SUPABASE_URL": JSON.stringify(
         env.VITE_SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || ""

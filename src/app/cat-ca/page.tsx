@@ -49,9 +49,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ModalDialog } from "@/components/ui/dialog";
-import { ShiftExportBoard } from "@/components/shift-export-board";
+import { ScaledBoardPreview } from "@/components/scaled-board-preview";
 import { RichNoteEditor } from "@/components/rich-note-editor";
 import { extractPlainTextFromNote } from "@/lib/note-format";
+import type { BoardGridBlock } from "@/lib/domain";
 import type { FatigueWarning, PeriodType, ShiftAssignment, ShiftType, TeamCode } from "@/types/rtg";
 
 type WizardStep = 1 | 2 | 3 | 4;
@@ -82,6 +83,7 @@ function ShiftWizardContent() {
     periodPresets,
     lineVehicles,
     shifts,
+    monthlyProductivity,
     shiftNoteSettings,
     saveShift,
   } = useRtgStore();
@@ -459,6 +461,474 @@ function ShiftWizardContent() {
   }, [assignments, editingSlot]);
 
   const boardBlocks = useMemo(() => buildBoardGridBlocks(assignments), [assignments]);
+
+  // Reference-only latest monthly total productivity per staff for Step 3 (NEVER exported to PNG!)
+  const latestMonthProductivity = useMemo(() => {
+    const [shiftY, shiftM] = shiftDate.split("-").map(Number);
+    const hasShiftMonth = monthlyProductivity.some(
+      (r) => r.year === shiftY && r.month === shiftM && Number(r.productivity_value) > 0
+    );
+
+    let targetYear = shiftY || new Date().getFullYear();
+    let targetMonth = shiftM || new Date().getMonth() + 1;
+
+    if (!hasShiftMonth && monthlyProductivity.length > 0) {
+      let bestKey = -1;
+      for (const rec of monthlyProductivity) {
+        if (Number(rec.productivity_value) <= 0) continue;
+        const k = rec.year * 100 + rec.month;
+        if (k > bestKey) {
+          bestKey = k;
+          targetYear = rec.year;
+          targetMonth = rec.month;
+        }
+      }
+    }
+
+    const byStaffId = new Map<string, number>();
+    for (const rec of monthlyProductivity) {
+      if (rec.year === targetYear && rec.month === targetMonth) {
+        byStaffId.set(rec.staff_id, Math.round(Number(rec.productivity_value) || 0));
+      }
+    }
+
+    return {
+      monthLabel: `T${targetMonth}/${String(targetYear).slice(-2)}`,
+      byStaffId,
+    };
+  }, [monthlyProductivity, shiftDate]);
+
+  function formatRefProductivity(staffId: string | null | undefined): string | null {
+    if (!staffId) return null;
+    const val = latestMonthProductivity.byStaffId.get(staffId);
+    if (val === undefined) return `SL ${latestMonthProductivity.monthLabel}: 0`;
+    return `SL ${latestMonthProductivity.monthLabel}: ${new Intl.NumberFormat("vi-VN").format(val)}`;
+  }
+
+  // Ordered lists for mobile/portrait so LINE A always appears completely before LINE B
+  const mobileLineABlocks = useMemo(
+    () =>
+      boardBlocks
+        .filter((b) => b.type === "merged_horizontal" || b.colStart === 1)
+        .sort((a, b) => a.rowStart - b.rowStart),
+    [boardBlocks]
+  );
+
+  const mobileLineBBlocks = useMemo(
+    () =>
+      boardBlocks
+        .filter((b) => b.type !== "merged_horizontal" && b.colStart === 2)
+        .sort((a, b) => a.rowStart - b.rowStart),
+    [boardBlocks]
+  );
+
+  function renderStep3Block(block: BoardGridBlock, isDesktopGrid: boolean) {
+    /* 1. CROSS-COLUMN HORIZONTAL MERGE (A01-B01 .. A12-B12) */
+    if (block.type === "merged_horizontal") {
+      const { left, right } = block;
+      const isSelected = selectedSwapLine === left.line_code || selectedSwapLine === right.line_code;
+      const isDupStaff = Boolean(left.staff_id && validation.duplicateStaffIds.has(left.staff_id));
+      const highlighted = Boolean(left.is_highlighted || right.is_highlighted);
+      const isTransferred = Boolean(left.is_transferred || right.is_transferred);
+      const transferTeam = left.transfer_team_code ?? right.transfer_team_code;
+      const refProd = formatRefProductivity(left.staff_id);
+
+      return (
+        <div
+          key={`${isDesktopGrid ? "d" : "m"}-${left.line_code}-${right.line_code}`}
+          onClick={() => handleTapRowForSwap(left.line_code)}
+          className={cn(
+            isDesktopGrid && "lg:col-span-2",
+            isDesktopGrid && LG_ROW_START_CLASS[block.rowStart],
+            "rounded-xl border-2 p-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 transition-all cursor-pointer select-none",
+            isSelected
+              ? "border-blue-600 ring-2 ring-blue-500/40 bg-blue-50"
+              : isDupStaff
+              ? "border-red-500 bg-red-50"
+              : highlighted
+              ? "border-blue-600 bg-gradient-to-r from-[#165CC8] to-[#2478EC] text-white shadow-xs"
+              : "border-blue-400 bg-gradient-to-r from-blue-50 via-white to-blue-50 hover:from-blue-100/80 hover:to-blue-100/80"
+          )}
+        >
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={(e) => handleTogglePairHighlight(left.line_code, right.line_code, e)}
+              title="Chạm để bật/tắt màu xanh nổi bật"
+              className={cn(
+                "h-9 w-11 rounded-lg text-xs font-extrabold cursor-pointer",
+                highlighted
+                  ? "bg-white/25 text-white hover:bg-white/35"
+                  : "bg-blue-200/80 text-[#0F295C] hover:bg-blue-300/80"
+              )}
+            >
+              {left.line_code}
+            </button>
+            <span className="h-9 w-11 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-xs font-extrabold inline-flex items-center justify-center">
+              {left.vehicle_code}
+            </span>
+          </div>
+
+          <div className="min-w-0 flex-1 flex flex-wrap items-center justify-center gap-1.5 px-1">
+            <span
+              className={cn(
+                "text-sm sm:text-base font-extrabold truncate",
+                highlighted ? "text-white" : "text-slate-900"
+              )}
+            >
+              {left.staff_name}
+            </span>
+            {refProd && (
+              <span
+                className={cn(
+                  "rounded-md px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap",
+                  highlighted ? "bg-white/20 text-amber-100" : "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                )}
+              >
+                {refProd}
+              </span>
+            )}
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold",
+                highlighted ? "bg-white/20 text-white" : "bg-blue-100 text-blue-800"
+              )}
+            >
+              <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+              Chập {left.line_code}–{right.line_code}
+            </span>
+            {isTransferred && (
+              <span
+                className={cn(
+                  "rounded-full px-2.5 py-0.5 text-[11px] font-extrabold border whitespace-nowrap",
+                  highlighted
+                    ? "bg-white text-purple-700 border-white"
+                    : "bg-purple-100 text-purple-800 border-purple-200"
+                )}
+              >
+                {transferTeam ? TEAM_LABELS[transferTeam] : "Ca khác"}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto sm:ml-0">
+            <button
+              type="button"
+              onClick={(e) => handleTogglePairHighlight(left.line_code, right.line_code, e)}
+              className={cn(
+                "h-9 w-11 rounded-lg text-xs font-extrabold cursor-pointer",
+                highlighted
+                  ? "bg-white/25 text-white hover:bg-white/35"
+                  : "bg-blue-200/80 text-[#0F295C] hover:bg-blue-300/80"
+              )}
+            >
+              {right.line_code}
+            </button>
+            <span className="h-9 w-11 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-xs font-extrabold inline-flex items-center justify-center">
+              {right.vehicle_code}
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleSplitDualLinePair(left.line_code, right.line_code);
+              }}
+              title={`Tách cặp ${left.line_code} – ${right.line_code}`}
+              className={cn(
+                "h-9 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer",
+                highlighted
+                  ? "bg-white/15 text-white hover:bg-white/25"
+                  : "bg-white border border-slate-300 text-slate-700 hover:bg-red-50 hover:text-red-700"
+              )}
+            >
+              <Unlink2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Tách
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setEditingLineModal(left.line_code);
+              }}
+              aria-label={`Đổi nhân sự cặp ${left.line_code} – ${right.line_code}`}
+              className={cn(
+                "h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer",
+                highlighted
+                  ? "bg-white/15 text-white hover:bg-white/25"
+                  : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+              )}
+            >
+              <Edit3 className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    /* 2. SAME-COLUMN VERTICAL MERGE (A02-A03 .. B10-B11) */
+    if (block.type === "merged_vertical") {
+      const { first, second } = block;
+      const isSelected = selectedSwapLine === first.line_code || selectedSwapLine === second.line_code;
+      const isDupStaff = Boolean(first.staff_id && validation.duplicateStaffIds.has(first.staff_id));
+      const highlighted = Boolean(first.is_highlighted || second.is_highlighted);
+      const isTransferred = Boolean(first.is_transferred || second.is_transferred);
+      const transferTeam = first.transfer_team_code ?? second.transfer_team_code;
+      const refProd = formatRefProductivity(first.staff_id);
+
+      return (
+        <div
+          key={`${isDesktopGrid ? "d" : "m"}-${first.line_code}-${second.line_code}`}
+          onClick={() => handleTapRowForSwap(first.line_code)}
+          className={cn(
+            isDesktopGrid && (block.colStart === 1 ? "lg:col-start-1" : "lg:col-start-2"),
+            isDesktopGrid && LG_ROW_START_CLASS[block.rowStart],
+            isDesktopGrid && "lg:row-span-2",
+            "rounded-xl border-2 p-2.5 flex items-center justify-between gap-2.5 transition-all cursor-pointer select-none",
+            isSelected
+              ? "border-blue-600 ring-2 ring-blue-500/40 bg-blue-50"
+              : isDupStaff
+              ? "border-red-500 bg-red-50"
+              : highlighted
+              ? "border-blue-600 bg-gradient-to-r from-[#165CC8] to-[#2478EC] text-white shadow-xs"
+              : "border-blue-300 bg-blue-50/70 hover:bg-blue-100/70"
+          )}
+        >
+          <div className="flex flex-col gap-1.5 shrink-0">
+            {[first, second].map((item) => (
+              <div key={item.line_code} className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={(e) => handleTogglePairHighlight(first.line_code, second.line_code, e)}
+                  className={cn(
+                    "h-8 w-11 shrink-0 rounded-lg text-xs font-extrabold cursor-pointer",
+                    highlighted
+                      ? "bg-white/25 text-white hover:bg-white/35"
+                      : "bg-blue-200/80 text-[#0F295C] hover:bg-blue-300/80"
+                  )}
+                >
+                  {item.line_code}
+                </button>
+                <span className="h-8 w-11 shrink-0 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-xs font-extrabold inline-flex items-center justify-center">
+                  {item.vehicle_code}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div
+            className={cn(
+              "min-w-0 flex-1 pl-2.5 border-l-2 space-y-1",
+              highlighted ? "border-white/30" : "border-blue-200"
+            )}
+          >
+            <span
+              className={cn(
+                "block text-sm font-extrabold truncate",
+                highlighted ? "text-white" : "text-slate-900"
+              )}
+            >
+              {first.staff_name}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {refProd && (
+                <span
+                  className={cn(
+                    "rounded-md px-1.5 py-0.5 text-[10.5px] font-bold whitespace-nowrap",
+                    highlighted
+                      ? "bg-white/20 text-amber-100"
+                      : "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                  )}
+                >
+                  {refProd}
+                </span>
+              )}
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 text-[11px] font-bold",
+                  highlighted ? "text-blue-100" : "text-blue-700"
+                )}
+              >
+                <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                Chập {first.line_code}–{second.line_code}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isTransferred && (
+              <span
+                className={cn(
+                  "rounded-full px-2.5 py-0.5 text-[11px] font-extrabold border whitespace-nowrap",
+                  highlighted
+                    ? "bg-white text-purple-700 border-white"
+                    : "bg-purple-100 text-purple-800 border-purple-200"
+                )}
+              >
+                {transferTeam ? TEAM_LABELS[transferTeam] : "Ca khác"}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleSplitDualLinePair(first.line_code, second.line_code);
+              }}
+              title={`Tách cặp ${first.line_code} – ${second.line_code}`}
+              className={cn(
+                "h-9 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer",
+                highlighted
+                  ? "bg-white/15 text-white hover:bg-white/25"
+                  : "bg-white border border-slate-300 text-slate-700 hover:bg-red-50 hover:text-red-700"
+              )}
+            >
+              <Unlink2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Tách
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setEditingLineModal(first.line_code);
+              }}
+              aria-label={`Đổi nhân sự tại ${first.line_code} – ${second.line_code}`}
+              className={cn(
+                "h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer",
+                highlighted
+                  ? "bg-white/15 text-white hover:bg-white/25"
+                  : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+              )}
+            >
+              <Edit3 className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    /* 3. SINGLE LINE ROW */
+    const row = block.row;
+    const code = row.line_code;
+    const isSelected = selectedSwapLine === code;
+    const isDupStaff = Boolean(row.staff_id && validation.duplicateStaffIds.has(row.staff_id));
+    const isMaint = row.vehicle_status === "maintenance";
+    const refProd = !isMaint ? formatRefProductivity(row.staff_id) : null;
+
+    return (
+      <div
+        key={`${isDesktopGrid ? "d" : "m"}-${code}`}
+        onClick={() => handleTapRowForSwap(code)}
+        className={cn(
+          isDesktopGrid && (block.colStart === 1 ? "lg:col-start-1" : "lg:col-start-2"),
+          isDesktopGrid && LG_ROW_START_CLASS[block.rowStart],
+          "rounded-xl border p-2.5 flex items-center justify-between gap-2 transition-all cursor-pointer select-none",
+          isSelected
+            ? "border-blue-600 ring-2 ring-blue-500/40 bg-blue-50"
+            : isDupStaff
+            ? "border-red-500 bg-red-50"
+            : row.is_highlighted
+            ? "border-blue-600 bg-gradient-to-r from-[#165CC8] to-[#2478EC] text-white shadow-xs"
+            : isMaint
+            ? "border-dashed border-red-300 bg-red-50/50"
+            : "border-slate-200 bg-slate-50/70 hover:bg-blue-50/50"
+        )}
+      >
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={(e) => handleToggleLineHighlight(code, e)}
+            title="Chạm để bật/tắt màu xanh dương nổi bật"
+            className={cn(
+              "h-9 w-11 shrink-0 rounded-lg text-xs font-extrabold transition-colors cursor-pointer",
+              row.is_highlighted
+                ? "bg-white/25 text-white hover:bg-white/35"
+                : "bg-blue-100/90 text-[#0F295C] hover:bg-blue-200"
+            )}
+          >
+            {code}
+          </button>
+
+          <span className="h-9 w-11 shrink-0 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-xs font-extrabold inline-flex items-center justify-center">
+            {row.vehicle_code}
+          </span>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span
+                className={cn(
+                  "text-sm font-bold truncate",
+                  row.is_highlighted
+                    ? "text-white"
+                    : isMaint
+                    ? "text-red-700"
+                    : row.staff_id
+                    ? "text-slate-900"
+                    : "text-slate-400 italic"
+                )}
+              >
+                {isMaint ? "Đang bảo dưỡng" : row.staff_name || "Chưa bố trí"}
+              </span>
+              {row.is_locked_default && (
+                <Lock
+                  className={cn(
+                    "h-3.5 w-3.5 shrink-0",
+                    row.is_highlighted ? "text-amber-200" : "text-blue-600"
+                  )}
+                  aria-label="Vị trí mặc định đã khóa"
+                />
+              )}
+            </div>
+            {isMaint ? (
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-red-700">
+                <Wrench className="h-3 w-3" aria-hidden="true" /> Xe bảo dưỡng
+              </span>
+            ) : refProd ? (
+              <span
+                className={cn(
+                  "inline-block mt-0.5 rounded px-1.5 py-0.5 text-[10.5px] font-bold",
+                  row.is_highlighted
+                    ? "bg-white/20 text-amber-100"
+                    : "bg-emerald-50 text-emerald-800 border border-emerald-200/80"
+                )}
+              >
+                {refProd}
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {row.is_transferred && !isMaint && (
+            <span
+              className={cn(
+                "rounded-full px-2.5 py-0.5 text-[11px] font-extrabold border whitespace-nowrap",
+                row.is_highlighted
+                  ? "bg-white text-purple-700 border-white"
+                  : "bg-purple-100 text-purple-800 border-purple-200"
+              )}
+            >
+              {row.transfer_team_code ? TEAM_LABELS[row.transfer_team_code] : "Ca khác"}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingLineModal(code);
+            }}
+            aria-label={`Đổi nhân sự tại ${code}`}
+            className={cn(
+              "h-9 w-9 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer",
+              row.is_highlighted
+                ? "bg-white/15 text-white hover:bg-white/25"
+                : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+            )}
+          >
+            <Edit3 className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -914,7 +1384,7 @@ function ShiftWizardContent() {
               )}
             </div>
             <p className="text-xs text-slate-500 font-medium">
-              Mẹo: Chạm 2 dòng để <strong>đổi chỗ</strong> • Xếp cùng 1 người vào cặp dọc (<strong>A02–A03..B10–B11</strong>) hoặc cặp ngang trùng số (<strong>A01–B01..A12–B12</strong>) sẽ <strong>tự chập vị trí</strong>.
+              Mẹo: Chạm 2 dòng để <strong>đổi chỗ</strong> • Số <strong>SL {latestMonthProductivity.monthLabel}</strong> hiển thị để tham khảo cân bằng vị trí (<strong>không in ra file ảnh PNG</strong>).
             </p>
           </div>
 
@@ -947,396 +1417,44 @@ function ShiftWizardContent() {
             </div>
           )}
 
-          {/* Unified 2-Column × 12-Row Interactive Grid (supports both vertical & horizontal A-B merges) */}
-          <Card className="overflow-hidden">
-            <div className="grid grid-cols-1 lg:grid-cols-2 bg-gradient-to-r from-[#0D2C6B] to-[#1649A3] text-white divide-y lg:divide-y-0 lg:divide-x divide-white/15">
+          {/* Mobile / Portrait Layout: LINE A (A01–A12) first, then LINE B (B01–B12) */}
+          <div className="lg:hidden space-y-4">
+            <Card className="overflow-hidden">
+              <div className="bg-gradient-to-r from-[#0D2C6B] to-[#1649A3] text-white px-4 py-2.5 flex items-center justify-between">
+                <span className="text-sm font-extrabold tracking-wide">LINE A (A01 – A12)</span>
+                <span className="text-[11px] font-semibold text-blue-100">Chạm dòng để đổi chỗ</span>
+              </div>
+              <div className="p-2.5 space-y-2">
+                {mobileLineABlocks.map((block) => renderStep3Block(block, false))}
+              </div>
+            </Card>
+
+            <Card className="overflow-hidden">
+              <div className="bg-gradient-to-r from-[#0D2C6B] to-[#1649A3] text-white px-4 py-2.5 flex items-center justify-between">
+                <span className="text-sm font-extrabold tracking-wide">LINE B (B01 – B12)</span>
+                <span className="text-[11px] font-semibold text-blue-100">Chạm dòng để đổi chỗ</span>
+              </div>
+              <div className="p-2.5 space-y-2">
+                {mobileLineBBlocks.map((block) => renderStep3Block(block, false))}
+              </div>
+            </Card>
+          </div>
+
+          {/* Desktop / Landscape Layout: Unified 2-Column × 12-Row Grid (LINE A left, LINE B right) */}
+          <Card className="hidden lg:block overflow-hidden">
+            <div className="grid grid-cols-2 bg-gradient-to-r from-[#0D2C6B] to-[#1649A3] text-white divide-x divide-white/15">
               <div className="px-4 py-2.5 flex items-center justify-between">
                 <span className="text-sm font-extrabold tracking-wide">LINE A (A01 – A12)</span>
                 <span className="text-[11px] font-semibold text-blue-100">Chạm dòng để Tap-to-Swap</span>
               </div>
-              <div className="hidden lg:flex px-4 py-2.5 items-center justify-between">
+              <div className="px-4 py-2.5 flex items-center justify-between">
                 <span className="text-sm font-extrabold tracking-wide">LINE B (B01 – B12)</span>
                 <span className="text-[11px] font-semibold text-blue-100">Hỗ trợ chập dọc & chập ngang A–B</span>
               </div>
             </div>
 
-            <div className="p-2.5 sm:p-3 grid grid-cols-1 lg:grid-cols-2 gap-2.5 lg:gap-x-3 lg:gap-y-2">
-              {boardBlocks.map((block) => {
-                /* 1. CROSS-COLUMN HORIZONTAL MERGE (A01-B01 .. A12-B12) */
-                if (block.type === "merged_horizontal") {
-                  const { left, right } = block;
-                  const isSelected =
-                    selectedSwapLine === left.line_code || selectedSwapLine === right.line_code;
-                  const isDupStaff = Boolean(
-                    left.staff_id && validation.duplicateStaffIds.has(left.staff_id)
-                  );
-                  const highlighted = Boolean(left.is_highlighted || right.is_highlighted);
-                  const isTransferred = Boolean(left.is_transferred || right.is_transferred);
-                  const transferTeam = left.transfer_team_code ?? right.transfer_team_code;
-
-                  return (
-                    <div
-                      key={`${left.line_code}-${right.line_code}`}
-                      onClick={() => handleTapRowForSwap(left.line_code)}
-                      className={cn(
-                        "lg:col-span-2",
-                        LG_ROW_START_CLASS[block.rowStart],
-                        "rounded-xl border-2 p-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 transition-all cursor-pointer select-none",
-                        isSelected
-                          ? "border-blue-600 ring-2 ring-blue-500/40 bg-blue-50"
-                          : isDupStaff
-                          ? "border-red-500 bg-red-50"
-                          : highlighted
-                          ? "border-blue-600 bg-gradient-to-r from-[#165CC8] to-[#2478EC] text-white shadow-xs"
-                          : "border-blue-400 bg-gradient-to-r from-blue-50 via-white to-blue-50 hover:from-blue-100/80 hover:to-blue-100/80"
-                      )}
-                    >
-                      {/* Left Pair Badges: A0k + P.T */}
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => handleTogglePairHighlight(left.line_code, right.line_code, e)}
-                          title="Chạm để bật/tắt màu xanh nổi bật"
-                          className={cn(
-                            "h-9 w-11 rounded-lg text-xs font-extrabold cursor-pointer",
-                            highlighted
-                              ? "bg-white/25 text-white hover:bg-white/35"
-                              : "bg-blue-200/80 text-[#0F295C] hover:bg-blue-300/80"
-                          )}
-                        >
-                          {left.line_code}
-                        </button>
-                        <span className="h-9 w-11 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-xs font-extrabold inline-flex items-center justify-center">
-                          {left.vehicle_code}
-                        </span>
-                      </div>
-
-                      {/* Center Unified Operator Name */}
-                      <div className="min-w-0 flex-1 flex flex-wrap items-center justify-center gap-2 px-2">
-                        <span
-                          className={cn(
-                            "text-sm sm:text-base font-extrabold truncate",
-                            highlighted ? "text-white" : "text-slate-900"
-                          )}
-                        >
-                          {left.staff_name}
-                        </span>
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold",
-                            highlighted
-                              ? "bg-white/20 text-white"
-                              : "bg-blue-100 text-blue-800"
-                          )}
-                        >
-                          <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                          Chập ngang {left.line_code} – {right.line_code}
-                        </span>
-                        {isTransferred && (
-                          <span
-                            className={cn(
-                              "rounded-full px-2.5 py-0.5 text-[11px] font-extrabold border whitespace-nowrap",
-                              highlighted
-                                ? "bg-white text-purple-700 border-white"
-                                : "bg-purple-100 text-purple-800 border-purple-200"
-                            )}
-                          >
-                            {transferTeam ? TEAM_LABELS[transferTeam] : "Ca khác"}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Right Pair Badges (B0k + P.T) + Actions */}
-                      <div className="flex items-center gap-1.5 shrink-0 ml-auto sm:ml-0">
-                        <button
-                          type="button"
-                          onClick={(e) => handleTogglePairHighlight(left.line_code, right.line_code, e)}
-                          className={cn(
-                            "h-9 w-11 rounded-lg text-xs font-extrabold cursor-pointer",
-                            highlighted
-                              ? "bg-white/25 text-white hover:bg-white/35"
-                              : "bg-blue-200/80 text-[#0F295C] hover:bg-blue-300/80"
-                          )}
-                        >
-                          {right.line_code}
-                        </button>
-                        <span className="h-9 w-11 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-xs font-extrabold inline-flex items-center justify-center">
-                          {right.vehicle_code}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleSplitDualLinePair(left.line_code, right.line_code);
-                          }}
-                          title={`Tách cặp ${left.line_code} – ${right.line_code}`}
-                          className={cn(
-                            "h-9 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer",
-                            highlighted
-                              ? "bg-white/15 text-white hover:bg-white/25"
-                              : "bg-white border border-slate-300 text-slate-700 hover:bg-red-50 hover:text-red-700"
-                          )}
-                        >
-                          <Unlink2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          Tách
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEditingLineModal(left.line_code);
-                          }}
-                          aria-label={`Đổi nhân sự cặp ${left.line_code} – ${right.line_code}`}
-                          className={cn(
-                            "h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer",
-                            highlighted
-                              ? "bg-white/15 text-white hover:bg-white/25"
-                              : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
-                          )}
-                        >
-                          <Edit3 className="h-4 w-4" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                }
-
-                /* 2. SAME-COLUMN VERTICAL MERGE (A02-A03 .. B10-B11) */
-                if (block.type === "merged_vertical") {
-                  const { first, second } = block;
-                  const isSelected =
-                    selectedSwapLine === first.line_code || selectedSwapLine === second.line_code;
-                  const isDupStaff = Boolean(
-                    first.staff_id && validation.duplicateStaffIds.has(first.staff_id)
-                  );
-                  const highlighted = Boolean(first.is_highlighted || second.is_highlighted);
-                  const isTransferred = Boolean(first.is_transferred || second.is_transferred);
-                  const transferTeam = first.transfer_team_code ?? second.transfer_team_code;
-
-                  return (
-                    <div
-                      key={`${first.line_code}-${second.line_code}`}
-                      onClick={() => handleTapRowForSwap(first.line_code)}
-                      className={cn(
-                        block.colStart === 1 ? "lg:col-start-1" : "lg:col-start-2",
-                        LG_ROW_START_CLASS[block.rowStart],
-                        "lg:row-span-2 rounded-xl border-2 p-2.5 flex items-center justify-between gap-2.5 transition-all cursor-pointer select-none",
-                        isSelected
-                          ? "border-blue-600 ring-2 ring-blue-500/40 bg-blue-50"
-                          : isDupStaff
-                          ? "border-red-500 bg-red-50"
-                          : highlighted
-                          ? "border-blue-600 bg-gradient-to-r from-[#165CC8] to-[#2478EC] text-white shadow-xs"
-                          : "border-blue-300 bg-blue-50/70 hover:bg-blue-100/70"
-                      )}
-                    >
-                      <div className="flex flex-col gap-1.5 shrink-0">
-                        {[first, second].map((item) => (
-                          <div key={item.line_code} className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={(e) => handleTogglePairHighlight(first.line_code, second.line_code, e)}
-                              className={cn(
-                                "h-8 w-11 shrink-0 rounded-lg text-xs font-extrabold cursor-pointer",
-                                highlighted
-                                  ? "bg-white/25 text-white hover:bg-white/35"
-                                  : "bg-blue-200/80 text-[#0F295C] hover:bg-blue-300/80"
-                              )}
-                            >
-                              {item.line_code}
-                            </button>
-                            <span className="h-8 w-11 shrink-0 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-xs font-extrabold inline-flex items-center justify-center">
-                              {item.vehicle_code}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-
-                      <div
-                        className={cn(
-                          "min-w-0 flex-1 pl-2.5 border-l-2",
-                          highlighted ? "border-white/30" : "border-blue-200"
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            "block text-sm font-extrabold truncate",
-                            highlighted ? "text-white" : "text-slate-900"
-                          )}
-                        >
-                          {first.staff_name}
-                        </span>
-                        <div
-                          className={cn(
-                            "mt-1 inline-flex items-center gap-1 text-[11px] font-bold",
-                            highlighted ? "text-blue-100" : "text-blue-700"
-                          )}
-                        >
-                          <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                          Chập dọc {first.line_code} – {second.line_code}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {isTransferred && (
-                          <span
-                            className={cn(
-                              "rounded-full px-2.5 py-0.5 text-[11px] font-extrabold border whitespace-nowrap",
-                              highlighted
-                                ? "bg-white text-purple-700 border-white"
-                                : "bg-purple-100 text-purple-800 border-purple-200"
-                            )}
-                          >
-                            {transferTeam ? TEAM_LABELS[transferTeam] : "Ca khác"}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleSplitDualLinePair(first.line_code, second.line_code);
-                          }}
-                          title={`Tách cặp ${first.line_code} – ${second.line_code}`}
-                          className={cn(
-                            "h-9 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer",
-                            highlighted
-                              ? "bg-white/15 text-white hover:bg-white/25"
-                              : "bg-white border border-slate-300 text-slate-700 hover:bg-red-50 hover:text-red-700"
-                          )}
-                        >
-                          <Unlink2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          Tách
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEditingLineModal(first.line_code);
-                          }}
-                          aria-label={`Đổi nhân sự tại ${first.line_code} – ${second.line_code}`}
-                          className={cn(
-                            "h-9 w-9 rounded-lg inline-flex items-center justify-center cursor-pointer",
-                            highlighted
-                              ? "bg-white/15 text-white hover:bg-white/25"
-                              : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
-                          )}
-                        >
-                          <Edit3 className="h-4 w-4" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                }
-
-                /* 3. SINGLE LINE ROW */
-                const row = block.row;
-                const code = row.line_code;
-                const isSelected = selectedSwapLine === code;
-                const isDupStaff = Boolean(row.staff_id && validation.duplicateStaffIds.has(row.staff_id));
-                const isMaint = row.vehicle_status === "maintenance";
-
-                return (
-                  <div
-                    key={code}
-                    onClick={() => handleTapRowForSwap(code)}
-                    className={cn(
-                      block.colStart === 1 ? "lg:col-start-1" : "lg:col-start-2",
-                      LG_ROW_START_CLASS[block.rowStart],
-                      "rounded-xl border p-2.5 flex items-center justify-between gap-2 transition-all cursor-pointer select-none",
-                      isSelected
-                        ? "border-blue-600 ring-2 ring-blue-500/40 bg-blue-50"
-                        : isDupStaff
-                        ? "border-red-500 bg-red-50"
-                        : row.is_highlighted
-                        ? "border-blue-600 bg-gradient-to-r from-[#165CC8] to-[#2478EC] text-white shadow-xs"
-                        : isMaint
-                        ? "border-dashed border-red-300 bg-red-50/50"
-                        : "border-slate-200 bg-slate-50/70 hover:bg-blue-50/50"
-                    )}
-                  >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      <button
-                        type="button"
-                        onClick={(e) => handleToggleLineHighlight(code, e)}
-                        title="Chạm để bật/tắt màu xanh dương nổi bật"
-                        className={cn(
-                          "h-9 w-11 shrink-0 rounded-lg text-xs font-extrabold transition-colors cursor-pointer",
-                          row.is_highlighted
-                            ? "bg-white/25 text-white hover:bg-white/35"
-                            : "bg-blue-100/90 text-[#0F295C] hover:bg-blue-200"
-                        )}
-                      >
-                        {code}
-                      </button>
-
-                      <span className="h-9 w-11 shrink-0 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-xs font-extrabold inline-flex items-center justify-center">
-                        {row.vehicle_code}
-                      </span>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={cn(
-                              "text-sm font-bold truncate",
-                              row.is_highlighted
-                                ? "text-white"
-                                : isMaint
-                                ? "text-red-700"
-                                : row.staff_id
-                                ? "text-slate-900"
-                                : "text-slate-400 italic"
-                            )}
-                          >
-                            {isMaint ? "Đang bảo dưỡng" : row.staff_name || "Chưa bố trí"}
-                          </span>
-                          {row.is_locked_default && (
-                            <Lock
-                              className={cn("h-3.5 w-3.5 shrink-0", row.is_highlighted ? "text-amber-200" : "text-blue-600")}
-                              aria-label="Vị trí mặc định đã khóa"
-                            />
-                          )}
-                        </div>
-                        {isMaint && (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-red-700">
-                            <Wrench className="h-3 w-3" aria-hidden="true" /> Xe bảo dưỡng
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {row.is_transferred && !isMaint && (
-                        <span
-                          className={cn(
-                            "rounded-full px-2.5 py-0.5 text-[11px] font-extrabold border whitespace-nowrap",
-                            row.is_highlighted
-                              ? "bg-white text-purple-700 border-white"
-                              : "bg-purple-100 text-purple-800 border-purple-200"
-                          )}
-                        >
-                          {row.transfer_team_code ? TEAM_LABELS[row.transfer_team_code] : "Ca khác"}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setEditingLineModal(code);
-                        }}
-                        aria-label={`Đổi nhân sự tại ${code}`}
-                        className={cn(
-                          "h-9 w-9 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer",
-                          row.is_highlighted
-                            ? "bg-white/15 text-white hover:bg-white/25"
-                            : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
-                        )}
-                      >
-                        <Edit3 className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+            <div className="p-3 grid grid-cols-2 gap-x-3 gap-y-2">
+              {boardBlocks.map((block) => renderStep3Block(block, true))}
             </div>
           </Card>
 
@@ -1428,26 +1546,16 @@ function ShiftWizardContent() {
             </div>
           </div>
 
-          {/* Scrollable Preview Frame */}
-          <Card className="p-3 sm:p-5 bg-slate-200/70">
-            <p className="text-xs font-semibold text-slate-600 mb-3 text-center">
-              Bản xem trước chuẩn gửi Zalo — File PNG xuất ra độ phân giải cao (3x), không vỡ chữ trên điện thoại.
-            </p>
-            <div
-              tabIndex={0}
-              role="region"
-              aria-label="Xem trước ảnh vị trí trực RTG"
-              className="overflow-x-auto pb-2 flex justify-start lg:justify-center"
-            >
-              <ShiftExportBoard
-                ref={exportRef}
-                teamCode={teamCode}
-                shiftType={shiftType}
-                shiftDate={shiftDate}
-                assignments={assignments}
-                note={note}
-              />
-            </div>
+          {/* Responsive Auto-Scaled PNG Preview (fits mobile portrait/landscape & PC) */}
+          <Card className="p-2.5 sm:p-5 bg-slate-200/70">
+            <ScaledBoardPreview
+              boardRef={exportRef}
+              teamCode={teamCode}
+              shiftType={shiftType}
+              shiftDate={shiftDate}
+              assignments={assignments}
+              note={note}
+            />
           </Card>
         </div>
       )}
@@ -1574,11 +1682,16 @@ function ShiftWizardContent() {
                     {staff
                       .filter((s) => s.is_active && s.team_code === tc)
                       .sort((a, b) => a.full_name.localeCompare(b.full_name, "vi"))
-                      .map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.full_name} {tc !== teamCode ? `(${TEAM_LABELS[tc]})` : ""}
-                        </option>
-                      ))}
+                      .map((s) => {
+                        const prodText = formatRefProductivity(s.id);
+                        return (
+                          <option key={s.id} value={s.id}>
+                            {s.full_name}
+                            {tc !== teamCode ? ` (${TEAM_LABELS[tc]})` : ""}
+                            {prodText ? ` — ${prodText}` : ""}
+                          </option>
+                        );
+                      })}
                   </optgroup>
                 ))}
               </select>
