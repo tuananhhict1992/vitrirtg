@@ -6,6 +6,14 @@ import tailwindcss from "@tailwindcss/vite";
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
 
+  const geminiKey =
+    env.GEMINI_API_KEY ||
+    env.API_KEY ||
+    env.VITE_GEMINI_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    process.env.API_KEY ||
+    "";
+
   return {
     plugins: [react(), tailwindcss()],
     resolve: {
@@ -14,10 +22,8 @@ export default defineConfig(({ mode }) => {
       },
     },
     define: {
-      "process.env.API_KEY": JSON.stringify(env.GEMINI_API_KEY || env.API_KEY || env.VITE_GEMINI_API_KEY || ""),
-      "process.env.GEMINI_API_KEY": JSON.stringify(
-        env.GEMINI_API_KEY || env.API_KEY || env.VITE_GEMINI_API_KEY || ""
-      ),
+      "process.env.API_KEY": JSON.stringify(geminiKey),
+      "process.env.GEMINI_API_KEY": JSON.stringify(geminiKey),
       "process.env.GEMINI_OCR_MODEL": JSON.stringify(
         env.GEMINI_OCR_MODEL || env.VITE_GEMINI_OCR_MODEL || "gemini-4-hydrogen"
       ),

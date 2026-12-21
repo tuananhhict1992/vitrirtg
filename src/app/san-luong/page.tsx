@@ -43,7 +43,12 @@ import {
   type StatsPeriodMode,
 } from "@/lib/domain";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
-import { extractProductivityFromImage } from "@/lib/ocr-client";
+import {
+  extractProductivityFromImage,
+  getSavedCustomGeminiKey,
+  resolveGeminiApiKey,
+  saveCustomGeminiKey,
+} from "@/lib/ocr-client";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -91,6 +96,8 @@ export default function SanLuongPage() {
   const [ocrLoading, setOcrLoading] = useState(false);
   const [ocrError, setOcrError] = useState<string | null>(null);
   const [ocrSourceInfo, setOcrSourceInfo] = useState<string | null>(null);
+  const [customApiKey, setCustomApiKey] = useState<string>(() => getSavedCustomGeminiKey());
+  const [showApiKeyConfig, setShowApiKeyConfig] = useState<boolean>(() => !resolveGeminiApiKey());
   const [rawOcrRows, setRawOcrRows] = useState<OcrExtractedRow[]>([]);
   const [previewRows, setPreviewRows] = useState<ProductivityPreviewRow[]>([]);
   const [savingBatch, setSavingBatch] = useState(false);
@@ -172,9 +179,17 @@ export default function SanLuongPage() {
     if (!ocrImageFile) return;
     setOcrLoading(true);
     setOcrError(null);
+    setOcrSourceInfo(null);
     try {
       const knownNames = staff.filter((s) => s.is_active).map((s) => s.full_name);
-      const data = await extractProductivityFromImage(ocrImageFile, knownNames);
+      const data = await extractProductivityFromImage(ocrImageFile, knownNames, customApiKey);
+
+      if (data.rows.length === 0) {
+        setOcrError(
+          "AI đã đọc ảnh nhưng không tìm thấy dòng họ tên & sản lượng nào. Hãy thử chụp rõ hơn phần bảng số liệu."
+        );
+        return;
+      }
 
       const targetYear = data.detected_year ?? ocrYear;
       const targetMonth = data.detected_month ?? ocrMonth;
@@ -186,39 +201,14 @@ export default function SanLuongPage() {
       setRawOcrRows(data.rows);
       rebuildPreview(data.rows, targetYear, targetMonth);
     } catch (err) {
-      setOcrError(err instanceof Error ? err.message : "Không thể phân tích ảnh sản lượng.");
+      const msg = err instanceof Error ? err.message : "Không thể phân tích ảnh sản lượng.";
+      setOcrError(msg);
+      if (/GEMINI_API_KEY|khóa API/i.test(msg)) {
+        setShowApiKeyConfig(true);
+      }
     } finally {
       setOcrLoading(false);
     }
-  }
-
-  // Built-in realistic test generator to verify Keep-MAX, (B) variant matching, and unmatched handling!
-  function handleSimulateWeeklyOcr(variant: "week2_higher" | "week1_lower_mix") {
-    setOcrError(null);
-    const sampleRows: OcrExtractedRow[] =
-      variant === "week2_higher"
-        ? [
-            { employee_name: "Phạm Như Tuấn", productivity_value: 620, raw_note: "Tuần 3 - Ca 1", confidence: 0.98 },
-            { employee_name: "Nguyễn Văn Quang", productivity_value: 590, raw_note: "Tuần 3 - Ca 1", confidence: 0.97 },
-            { employee_name: "Nguyễn Văn Quang (B)", productivity_value: 645, raw_note: "Tuần 3 - Ca 2", confidence: 0.96 },
-            { employee_name: "Lê Ngọc Cường", productivity_value: 540, raw_note: "Tuần 3 - Ca 1", confidence: 0.99 },
-            { employee_name: "Nguyễn Văn Hải", productivity_value: 680, raw_note: "Tuần 3 - Ca 2", confidence: 0.98 },
-          ]
-        : [
-            // Deliberately includes lower values than existing to prove Keep-MAX holds, plus 1 higher & 1 unclear name
-            { employee_name: "Phạm Như Tuấn", productivity_value: 290, raw_note: "Ảnh tuần cũ (nhỏ hơn)", confidence: 0.97 },
-            { employee_name: "Nguyễn Văn Quang (B)", productivity_value: 710, raw_note: "Tăng mới", confidence: 0.98 },
-            { employee_name: "Lê Ngọc Cường", productivity_value: 210, raw_note: "Ảnh tuần cũ (nhỏ hơn)", confidence: 0.96 },
-            { employee_name: "Nguyễn Văn Xyz (Mờ)", productivity_value: 450, raw_note: "Tên bị mờ cần chọn lại", confidence: 0.52 },
-          ];
-
-    setOcrSourceInfo(
-      variant === "week2_higher"
-        ? "Dữ liệu giả lập Tuần 3 (số lũy kế mới tăng) — kiểm thử khớp tên kể cả Nguyễn Văn Quang (B)"
-        : "Dữ liệu giả lập hỗn hợp (gồm dòng nhỏ hơn để kiểm thử Keep-MAX + 1 tên mờ chưa khớp)"
-    );
-    setRawOcrRows(sampleRows);
-    rebuildPreview(sampleRows, ocrYear, ocrMonth);
   }
 
   function handlePreviewStaffRemap(rowKey: string, newStaffId: string) {
@@ -868,23 +858,48 @@ export default function SanLuongPage() {
             </div>
           )}
 
-          {/* Quick Simulation Buttons for testing Keep-MAX without an API key */}
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-bold text-slate-500">Kiểm thử nhanh Keep-MAX (không cần ảnh thật):</span>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => handleSimulateWeeklyOcr("week2_higher")}
-            >
-              Giả lập ảnh Tuần mới (số tăng)
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => handleSimulateWeeklyOcr("week1_lower_mix")}
-            >
-              Giả lập ảnh hỗn hợp (có số nhỏ hơn + tên mờ)
-            </Button>
+          {/* Optional Gemini API Key Configuration (if not injected by Google AI Studio) */}
+          <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-600">
+                Trạng thái khóa Gemini OCR:{" "}
+                {resolveGeminiApiKey(customApiKey) ? (
+                  <strong className="text-emerald-700">Đã sẵn sàng</strong>
+                ) : (
+                  <strong className="text-amber-700">Chưa có khóa GEMINI_API_KEY</strong>
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowApiKeyConfig((v) => !v)}
+                className="font-bold text-blue-600 hover:underline cursor-pointer"
+              >
+                {showApiKeyConfig ? "Ẩn cấu hình khóa" : "Nhập / Đổi API Key"}
+              </button>
+            </div>
+            {showApiKeyConfig && (
+              <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                <input
+                  type="password"
+                  value={customApiKey}
+                  onChange={(e) => setCustomApiKey(e.target.value)}
+                  placeholder="Dán GEMINI_API_KEY (lấy tại aistudio.google.com/apikey)..."
+                  className="flex-1 min-h-9 rounded-lg border border-slate-300 px-3 text-xs font-mono"
+                />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    saveCustomGeminiKey(customApiKey);
+                    setOcrError(null);
+                    setShowApiKeyConfig(false);
+                    showToast("Đã lưu GEMINI_API_KEY trên trình duyệt này.");
+                  }}
+                >
+                  Lưu khóa
+                </Button>
+              </div>
+            )}
           </div>
 
           {ocrError && (
