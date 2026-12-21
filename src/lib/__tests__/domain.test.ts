@@ -1,0 +1,298 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  aggregateProductivityForMonths,
+  applyProductivityMerge,
+  buildProductivityMergePreview,
+  generateFairAssignments,
+  getActiveDutyRoster,
+  getDefaultPeriodType,
+  getFiscalMonthsForPeriod,
+  matchStaffByName,
+  swapAssignmentStaff,
+  validateAssignments,
+} from "../domain";
+import { SEED_LINE_VEHICLES, SEED_PERIOD_PRESETS, SEED_STAFF } from "../seed-data";
+import { extractPlainTextFromNote, sanitizeShiftNoteHtml } from "../note-format";
+import type { MonthlyProductivity } from "@/types/rtg";
+
+describe("1. Quy tắc nhân sự đặc thù (Lê Ngọc Cường -> Ca Ngày, T2–T6, mặc định B12)", () => {
+  const ca1Preset = SEED_PERIOD_PRESETS.find((p) => p.team_code === "CA_1" && p.period_type === "second_half")!.staff_ids;
+  const cuong = SEED_STAFF.find((s) => s.full_name === "Lê Ngọc Cường")!;
+
+  it("Thứ 2 + Ca Ngày + đi làm -> tự vào quân số trực và khóa cứng B12", () => {
+    const roster = getActiveDutyRoster({
+      allStaff: SEED_STAFF,
+      presetStaffIds: ca1Preset,
+      teamCode: "CA_1",
+      shiftDate: "2026-12-21", // Thứ 2
+      shiftType: "day",
+      absentStaffIds: new Set(),
+      transferredStaffIds: new Set(),
+    });
+
+    const cuongDuty = roster.dutyStaff.find((d) => d.staff.id === cuong.id);
+    assert.ok(cuongDuty, "Lê Ngọc Cường phải có mặt trong quân số trực Ca Ngày Thứ 2");
+    assert.equal(cuongDuty.lockedLine, "B12");
+
+    const { assignments } = generateFairAssignments({
+      lineVehicles: SEED_LINE_VEHICLES,
+      dutyStaff: roster.dutyStaff,
+      history: [],
+      shiftDate: "2026-12-21",
+      shiftType: "day",
+    });
+
+    const b12 = assignments.find((a) => a.line_code === "B12")!;
+    assert.equal(b12.staff_id, cuong.id);
+    assert.equal(b12.is_locked_default, true);
+  });
+
+  it("Chuyển sang Ca Đêm -> tự động loại khỏi quân số trực và mở khóa B12 cho người khác", () => {
+    const roster = getActiveDutyRoster({
+      allStaff: SEED_STAFF,
+      presetStaffIds: ca1Preset,
+      teamCode: "CA_1",
+      shiftDate: "2026-12-21", // Thứ 2
+      shiftType: "night",
+      absentStaffIds: new Set(),
+      transferredStaffIds: new Set(),
+    });
+
+    assert.equal(
+      roster.dutyStaff.some((d) => d.staff.id === cuong.id),
+      false
+    );
+
+    const { assignments } = generateFairAssignments({
+      lineVehicles: SEED_LINE_VEHICLES,
+      dutyStaff: roster.dutyStaff,
+      history: [],
+      shiftDate: "2026-12-21",
+      shiftType: "night",
+    });
+
+    const b12 = assignments.find((a) => a.line_code === "B12")!;
+    assert.notEqual(b12.staff_id, cuong.id);
+    assert.equal(b12.is_locked_default, false);
+  });
+
+  it("Thứ 7 hoặc Chủ Nhật -> tự động loại khỏi quân số trực và mở khóa B12", () => {
+    for (const weekendDate of ["2026-12-26", "2026-12-27"]) {
+      const roster = getActiveDutyRoster({
+        allStaff: SEED_STAFF,
+        presetStaffIds: ca1Preset,
+        teamCode: "CA_1",
+        shiftDate: weekendDate,
+        shiftType: "day",
+        absentStaffIds: new Set(),
+        transferredStaffIds: new Set(),
+      });
+
+      assert.equal(
+        roster.dutyStaff.some((d) => d.staff.id === cuong.id),
+        false,
+        `Phải tự loại Lê Ngọc Cường vào ${weekendDate}`
+      );
+    }
+  });
+
+  it("Tích Nghỉ vào Thứ 2 Ca Ngày -> tự loại và mở khóa B12", () => {
+    const roster = getActiveDutyRoster({
+      allStaff: SEED_STAFF,
+      presetStaffIds: ca1Preset,
+      teamCode: "CA_1",
+      shiftDate: "2026-12-21",
+      shiftType: "day",
+      absentStaffIds: new Set([cuong.id]),
+      transferredStaffIds: new Set(),
+    });
+
+    assert.equal(
+      roster.dutyStaff.some((d) => d.staff.id === cuong.id),
+      false
+    );
+  });
+
+  it("Tự chọn đúng 15 ngày đầu tháng (01–15) và 15 ngày cuối tháng (16–31)", () => {
+    assert.equal(getDefaultPeriodType("2026-12-01"), "first_half");
+    assert.equal(getDefaultPeriodType("2026-12-15"), "first_half");
+    assert.equal(getDefaultPeriodType("2026-12-16"), "second_half");
+    assert.equal(getDefaultPeriodType("2026-12-31"), "second_half");
+  });
+});
+
+describe("2. Tap-to-Swap & kiểm tra ràng buộc chống trùng", () => {
+  it("Hoán đổi 2 nhân sự giữ nguyên Line, mã phương tiện và màu highlight", () => {
+    const ca1Preset = SEED_PERIOD_PRESETS.find((p) => p.team_code === "CA_1" && p.period_type === "second_half")!.staff_ids;
+    const roster = getActiveDutyRoster({
+      allStaff: SEED_STAFF,
+      presetStaffIds: ca1Preset,
+      teamCode: "CA_1",
+      shiftDate: "2026-12-21",
+      shiftType: "day",
+      absentStaffIds: new Set(["c1-01"]),
+      transferredStaffIds: new Set(["c2-01"]), // Lê Văn Tài (ĐC)
+    });
+
+    const { assignments } = generateFairAssignments({
+      lineVehicles: SEED_LINE_VEHICLES,
+      dutyStaff: roster.dutyStaff,
+      history: [],
+      shiftDate: "2026-12-21",
+      shiftType: "day",
+    });
+
+    // Kiểm tra nhân sự Ca 2 tăng cường (Lê Văn Tài) tự gắn huy hiệu theo Ca tương ứng (CA_2 -> "Ca 2")
+    const taiSlot = assignments.find((a) => a.staff_id === "c2-01")!;
+    assert.ok(taiSlot, "Lê Văn Tài (Ca 2) phải được xếp vào 1 Line");
+    assert.equal(taiSlot.is_transferred, true);
+    assert.equal(taiSlot.transfer_team_code, "CA_2");
+
+    const beforeA01 = assignments.find((a) => a.line_code === "A01")!;
+    const beforeB11 = assignments.find((a) => a.line_code === "B11")!;
+    const swapped = swapAssignmentStaff(assignments, "A01", "B11");
+    const afterA01 = swapped.find((a) => a.line_code === "A01")!;
+    const afterB11 = swapped.find((a) => a.line_code === "B11")!;
+
+    assert.equal(afterA01.staff_id, beforeB11.staff_id);
+    assert.equal(afterB11.staff_id, beforeA01.staff_id);
+    assert.equal(afterA01.transfer_team_code ?? null, beforeB11.transfer_team_code ?? null);
+    assert.equal(afterB11.transfer_team_code ?? null, beforeA01.transfer_team_code ?? null);
+    assert.equal(afterA01.vehicle_code, beforeA01.vehicle_code);
+    assert.equal(afterB11.vehicle_code, beforeB11.vehicle_code);
+    assert.equal(afterB11.is_highlighted, true);
+
+    assert.equal(validateAssignments(swapped).valid, true);
+
+    // Duplicate staff must fail validation
+    const broken = swapped.map((a) => (a.line_code === "A02" ? { ...a, staff_id: afterA01.staff_id } : a));
+    const check = validateAssignments(broken);
+    assert.equal(check.valid, false);
+    assert.equal(check.duplicateStaffIds.has(afterA01.staff_id!), true);
+  });
+});
+
+describe("3. AI OCR khớp tên & quy tắc Keep-MAX trong cùng 1 tháng", () => {
+  it("Phân biệt chính xác Nguyễn Văn Quang vs Nguyễn Văn Quang (B)", () => {
+    const m1 = matchStaffByName("Nguyễn Văn Quang", SEED_STAFF);
+    const m2 = matchStaffByName("Nguyễn Văn Quang (B)", SEED_STAFF);
+    assert.equal(m1.staff?.full_name, "Nguyễn Văn Quang");
+    assert.equal(m1.staff?.team_code, "CA_1");
+    assert.equal(m2.staff?.full_name, "Nguyễn Văn Quang (B)");
+    assert.equal(m2.staff?.team_code, "CA_2");
+  });
+
+  it("Upload 2 ảnh cùng 1 tháng (ảnh 2 có dòng nhỏ hơn ảnh 1) -> luôn giữ giá trị MAX", () => {
+    const tuan = SEED_STAFF.find((s) => s.full_name === "Phạm Như Tuấn")!;
+    const quangB = SEED_STAFF.find((s) => s.full_name === "Nguyễn Văn Quang (B)")!;
+
+    // Ảnh 1 (tuần 2): Phạm Như Tuấn = 500, Nguyễn Văn Quang (B) = 420
+    const batch1Preview = buildProductivityMergePreview({
+      ocrRows: [
+        { employee_name: "Phạm Như Tuấn", productivity_value: 500, confidence: 0.99 },
+        { employee_name: "Nguyễn Văn Quang (B)", productivity_value: 420, confidence: 0.98 },
+      ],
+      staffList: SEED_STAFF,
+      existingRecords: [],
+      year: 2026,
+      month: 12,
+    });
+    const afterBatch1 = applyProductivityMerge([], batch1Preview, 2026, 12, "batch-1");
+
+    // Ảnh 2 (lỡ up nhầm số nhỏ hơn cho Phạm Như Tuấn = 310, nhưng tăng mới cho Nguyễn Văn Quang (B) = 615)
+    const batch2Preview = buildProductivityMergePreview({
+      ocrRows: [
+        { employee_name: "Phạm Như Tuấn", productivity_value: 310, confidence: 0.99 },
+        { employee_name: "Nguyễn Văn Quang (B)", productivity_value: 615, confidence: 0.98 },
+      ],
+      staffList: SEED_STAFF,
+      existingRecords: afterBatch1,
+      year: 2026,
+      month: 12,
+    });
+
+    assert.equal(batch2Preview[0].status, "kept_max");
+    assert.equal(batch2Preview[0].final_value, 500);
+    assert.equal(batch2Preview[1].status, "increased");
+    assert.equal(batch2Preview[1].final_value, 615);
+
+    const afterBatch2 = applyProductivityMerge(afterBatch1, batch2Preview, 2026, 12, "batch-2");
+    const recTuan = afterBatch2.find((r) => r.staff_id === tuan.id && r.year === 2026 && r.month === 12)!;
+    const recQuangB = afterBatch2.find((r) => r.staff_id === quangB.id && r.year === 2026 && r.month === 12)!;
+
+    assert.equal(recTuan.productivity_value, 500, "Phải giữ MAX = 500, không được giảm xuống 310");
+    assert.equal(recQuangB.productivity_value, 615, "Phải cập nhật tăng lên 615");
+  });
+});
+
+describe("4. Chu kỳ năm vận hành (Tháng 10 năm trước -> hết Tháng 9 năm nay)", () => {
+  it("Chia đúng 4 Quý, 2 kỳ 6 Tháng và Tổng năm 12 tháng T10->T9", () => {
+    const q1 = getFiscalMonthsForPeriod({ fiscalYear: 2026, mode: "quarter", quarter: "Q1" });
+    const q2 = getFiscalMonthsForPeriod({ fiscalYear: 2026, mode: "quarter", quarter: "Q2" });
+    const q3 = getFiscalMonthsForPeriod({ fiscalYear: 2026, mode: "quarter", quarter: "Q3" });
+    const q4 = getFiscalMonthsForPeriod({ fiscalYear: 2026, mode: "quarter", quarter: "Q4" });
+    const h1 = getFiscalMonthsForPeriod({ fiscalYear: 2026, mode: "half", half: "H1" });
+    const h2 = getFiscalMonthsForPeriod({ fiscalYear: 2026, mode: "half", half: "H2" });
+    const fullYear = getFiscalMonthsForPeriod({ fiscalYear: 2026, mode: "year" });
+
+    assert.deepEqual(
+      q1.map((m) => `${m.year}-${m.month}`),
+      ["2025-10", "2025-11", "2025-12"]
+    );
+    assert.deepEqual(
+      q2.map((m) => `${m.year}-${m.month}`),
+      ["2026-1", "2026-2", "2026-3"]
+    );
+    assert.deepEqual(
+      q3.map((m) => `${m.year}-${m.month}`),
+      ["2026-4", "2026-5", "2026-6"]
+    );
+    assert.deepEqual(
+      q4.map((m) => `${m.year}-${m.month}`),
+      ["2026-7", "2026-8", "2026-9"]
+    );
+    assert.equal(h1.length, 6);
+    assert.equal(h1[0].year, 2025);
+    assert.equal(h1[0].month, 10);
+    assert.equal(h1[5].year, 2026);
+    assert.equal(h1[5].month, 3);
+    assert.equal(h2.length, 6);
+    assert.equal(h2[0].month, 4);
+    assert.equal(h2[5].month, 9);
+    assert.equal(fullYear.length, 12);
+
+    // Verify exact cumulative summation excludes months outside T10/2025 -> T9/2026
+    const staffId = SEED_STAFF[0].id;
+    const records: MonthlyProductivity[] = [
+      { year: 2025, month: 9, staff_id: staffId, productivity_value: 999 }, // Outside (previous FY)
+      { year: 2025, month: 10, staff_id: staffId, productivity_value: 100 },
+      { year: 2026, month: 3, staff_id: staffId, productivity_value: 200 },
+      { year: 2026, month: 9, staff_id: staffId, productivity_value: 300 },
+      { year: 2026, month: 10, staff_id: staffId, productivity_value: 888 }, // Outside (next FY)
+    ];
+
+    const agg = aggregateProductivityForMonths(SEED_STAFF, records, fullYear);
+    assert.equal(agg.totalValue, 600);
+    assert.equal(agg.latestMonthWithData?.year, 2026);
+    assert.equal(agg.latestMonthWithData?.month, 9);
+  });
+});
+
+describe("5. Định dạng Ghi chú Ca (giữ xuống dòng, đậm/nhạt & chống XSS)", () => {
+  it("Giữ nguyên xuống dòng từ văn bản thường và định dạng đậm/nhạt, loại bỏ script", () => {
+    const multilinePlain = "Dòng 1: Ưu tiên Line A\nDòng 2: Kiểm tra an toàn";
+    assert.equal(
+      sanitizeShiftNoteHtml(multilinePlain),
+      "Dòng 1: Ưu tiên Line A<br>Dòng 2: Kiểm tra an toàn"
+    );
+
+    const richHtml =
+      '<b>Lưu ý:</b> Dòng 1<br><span style="font-weight: 400; color: #64748B">Chữ nhạt dòng 2</span><script>alert(1)</script>';
+    const cleaned = sanitizeShiftNoteHtml(richHtml);
+    assert.equal(cleaned.includes("<b>Lưu ý:</b>"), true);
+    assert.equal(cleaned.includes("<br>"), true);
+    assert.equal(cleaned.includes("<script>"), false);
+    assert.equal(extractPlainTextFromNote(cleaned), "Lưu ý: Dòng 1\nChữ nhạt dòng 2");
+  });
+});

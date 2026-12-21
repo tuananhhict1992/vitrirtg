@@ -1,0 +1,19 @@
+{
+  "name": "Quản Lý Tổ RTG — Cắt Ca & Sản Lượng",
+  "short_name": "Tổ RTG",
+  "description": "Ứng dụng nội bộ cắt ca trực phương tiện RTG (G01–G24) và thống kê sản lượng vận hành cảng.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0F1E3C",
+  "theme_color": "#0F295C",
+  "orientation": "portrait-primary",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

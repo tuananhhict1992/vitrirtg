@@ -1,0 +1,5 @@
+{
+  "name": "Quản Lý Tổ RTG — Cắt Ca & Thống Kê Sản Lượng",
+  "description": "Web App điều hành cắt ca trực 24 phương tiện RTG (G01–G24 trên Line A01–B12), xuất ảnh PNG gửi Zalo và thống kê sản lượng vận hành cảng tích hợp Gemini Vision OCR (Keep-MAX).",
+  "requestFramePermissions": ["camera"]
+}

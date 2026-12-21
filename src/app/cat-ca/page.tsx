@@ -1,0 +1,1273 @@
+"use client";
+
+import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { AppLink as Link, useAppSearchParams as useSearchParams } from "@/lib/router";
+import { toBlob, toPng } from "html-to-image";
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  ArrowLeftRight,
+  ArrowRight,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  Edit3,
+  History,
+  Lock,
+  Moon,
+  Sparkles,
+  Sun,
+  UserCheck,
+  UserPlus,
+  UserX,
+  Wrench,
+} from "lucide-react";
+import { useRtgStore } from "@/context/rtg-store";
+import {
+  formatDateDDMMYYYY,
+  formatDateISO,
+  formatVietnameseFullDate,
+  generateFairAssignments,
+  getActiveDutyRoster,
+  getDefaultPeriodType,
+  LINE_A_CODES,
+  LINE_B_CODES,
+  swapAssignmentStaff,
+  TEAM_CODES,
+  TEAM_LABELS,
+  validateAssignments,
+} from "@/lib/domain";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { ModalDialog } from "@/components/ui/dialog";
+import { ShiftExportBoard } from "@/components/shift-export-board";
+import { RichNoteEditor } from "@/components/rich-note-editor";
+import { extractPlainTextFromNote } from "@/lib/note-format";
+import type { FatigueWarning, PeriodType, ShiftAssignment, ShiftType, TeamCode } from "@/types/rtg";
+
+type WizardStep = 1 | 2 | 3 | 4;
+
+function ShiftWizardContent() {
+  const searchParams = useSearchParams();
+  const editShiftId = searchParams.get("edit");
+
+  const {
+    defaultTeam,
+    setDefaultTeam,
+    staff,
+    periodPresets,
+    lineVehicles,
+    shifts,
+    shiftNoteSettings,
+    saveShift,
+  } = useRtgStore();
+
+  const [step, setStep] = useState<WizardStep>(1);
+  const [editingRecordId, setEditingRecordId] = useState<string | undefined>(undefined);
+
+  // Step 1 state
+  const [shiftDate, setShiftDate] = useState<string>(() => formatDateISO(new Date()));
+  const [teamCode, setTeamCode] = useState<TeamCode>(defaultTeam);
+  const [shiftType, setShiftType] = useState<ShiftType>("day");
+  const [periodType, setPeriodType] = useState<PeriodType>(() => getDefaultPeriodType(formatDateISO(new Date())));
+
+  // Step 2 state
+  const [absentStaffIds, setAbsentStaffIds] = useState<Set<string>>(() => new Set());
+  const [transferredStaffIds, setTransferredStaffIds] = useState<Set<string>>(() => new Set());
+  const [reinforceModalOpen, setReinforceModalOpen] = useState(false);
+  const [reinforceSearch, setReinforceSearch] = useState("");
+  const [reinforceTeamFilter, setReinforceTeamFilter] = useState<TeamCode | "ALL">("ALL");
+
+  // Step 3 state
+  const [assignments, setAssignments] = useState<ShiftAssignment[]>([]);
+  const [autoSeed, setAutoSeed] = useState(0);
+  const [fatigueWarnings, setFatigueWarnings] = useState<FatigueWarning[]>([]);
+  const [selectedSwapLine, setSelectedSwapLine] = useState<string | null>(null);
+  const [editingLineModal, setEditingLineModal] = useState<string | null>(null);
+  const [note, setNote] = useState<string>(shiftNoteSettings.default_note);
+  const [noteTouched, setNoteTouched] = useState(false);
+
+  // Step 4 state
+  const exportRef = useRef<HTMLDivElement>(null);
+  const [exporting, setExporting] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  function showToast(msg: string) {
+    setToast(msg);
+    setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3500);
+  }
+
+  // Sync defaultTeam on initial mount if not editing an existing record
+  useEffect(() => {
+    if (!editShiftId) {
+      setTeamCode(defaultTeam);
+    }
+  }, [defaultTeam, editShiftId]);
+
+  // Sync default note from Settings when not editing an existing shift and user hasn't typed custom text
+  useEffect(() => {
+    if (!editShiftId && !noteTouched) {
+      setNote(shiftNoteSettings.default_note);
+    }
+  }, [editShiftId, noteTouched, shiftNoteSettings.default_note]);
+
+  // Load existing shift from History if `?edit=<id>` is present
+  useEffect(() => {
+    if (!editShiftId) return;
+    const found = shifts.find((s) => s.id === editShiftId);
+    if (!found) return;
+    setEditingRecordId(found.id);
+    setShiftDate(found.shift_date);
+    setTeamCode(found.team_code);
+    setShiftType(found.shift_type);
+    setPeriodType(found.period_type);
+    setNote(found.note);
+    setNoteTouched(true);
+    setAssignments(found.assignments_snapshot);
+    const dcIds = new Set(
+      found.assignments_snapshot.filter((a) => a.is_transferred && a.staff_id).map((a) => a.staff_id!)
+    );
+    setTransferredStaffIds(dcIds);
+    setStep(3);
+  }, [editShiftId, shifts]);
+
+  // Update default period when date changes
+  function handleDateChange(nextDate: string) {
+    setShiftDate(nextDate);
+    if (nextDate) {
+      setPeriodType(getDefaultPeriodType(nextDate));
+    }
+  }
+
+  function handleSelectTeam(nextTeam: TeamCode) {
+    setTeamCode(nextTeam);
+    setDefaultTeam(nextTeam);
+    setAbsentStaffIds(new Set());
+    setTransferredStaffIds(new Set());
+    setReinforceTeamFilter("ALL");
+  }
+
+  // Active vehicle target count (24 minus vehicles in maintenance)
+  const activeVehicleCount = useMemo(
+    () => lineVehicles.filter((lv) => lv.vehicle_status === "active").length,
+    [lineVehicles]
+  );
+
+  // Selected period preset staff IDs
+  const presetStaffIds = useMemo(() => {
+    const found = periodPresets.find((p) => p.team_code === teamCode && p.period_type === periodType);
+    return found?.staff_ids ?? [];
+  }, [periodPresets, teamCode, periodType]);
+
+  // Compute Step 2 active duty roster (with automatic Lê Ngọc Cường rule!)
+  const rosterInfo = useMemo(
+    () =>
+      getActiveDutyRoster({
+        allStaff: staff,
+        presetStaffIds,
+        teamCode,
+        shiftDate,
+        shiftType,
+        absentStaffIds,
+        transferredStaffIds,
+      }),
+    [staff, presetStaffIds, teamCode, shiftDate, shiftType, absentStaffIds, transferredStaffIds]
+  );
+
+  // The other 2 teams available for quick selection (e.g., Ca 1 reporting -> Ca 2, Ca 3)
+  const otherTeamCodes = useMemo(
+    () => TEAM_CODES.filter((tc) => tc !== teamCode),
+    [teamCode]
+  );
+
+  // Other 2 teams' staff for Reinforcement / Shift Exchange
+  const otherTeamStaff = useMemo(() => {
+    const q = reinforceSearch.trim().toLowerCase();
+    return staff
+      .filter((s) => s.is_active && s.team_code !== teamCode)
+      .filter((s) => (reinforceTeamFilter === "ALL" ? true : s.team_code === reinforceTeamFilter))
+      .filter((s) => (!q ? true : s.full_name.toLowerCase().includes(q)))
+      .sort((a, b) => a.team_code.localeCompare(b.team_code) || a.full_name.localeCompare(b.full_name, "vi"));
+  }, [staff, teamCode, reinforceTeamFilter, reinforceSearch]);
+
+  // Validation for Step 3
+  const validation = useMemo(() => validateAssignments(assignments), [assignments]);
+
+  function toggleAbsent(staffId: string) {
+    setAbsentStaffIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(staffId)) next.delete(staffId);
+      else next.add(staffId);
+      return next;
+    });
+  }
+
+  function toggleTransferred(staffId: string) {
+    setTransferredStaffIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(staffId)) next.delete(staffId);
+      else next.add(staffId);
+      return next;
+    });
+  }
+
+  function runFairAutoAssign(seedBump = 0) {
+    const nextSeed = autoSeed + seedBump;
+    setAutoSeed(nextSeed);
+    const result = generateFairAssignments({
+      lineVehicles,
+      dutyStaff: rosterInfo.dutyStaff,
+      history: shifts.filter((s) => s.id !== editingRecordId),
+      shiftDate,
+      shiftType,
+      seedOffset: nextSeed,
+    });
+    setAssignments(result.assignments);
+    setFatigueWarnings(result.warnings);
+    setSelectedSwapLine(null);
+  }
+
+  function goToStep3() {
+    runFairAutoAssign(0);
+    setStep(3);
+  }
+
+  function handleTapRowForSwap(lineCode: string) {
+    if (!selectedSwapLine) {
+      setSelectedSwapLine(lineCode);
+      return;
+    }
+    if (selectedSwapLine === lineCode) {
+      setSelectedSwapLine(null);
+      return;
+    }
+    setAssignments((prev) => swapAssignmentStaff(prev, selectedSwapLine, lineCode));
+    showToast(`Đã đổi chỗ nhân sự giữa ${selectedSwapLine} và ${lineCode}.`);
+    setSelectedSwapLine(null);
+  }
+
+  function handleToggleLineHighlight(lineCode: string, e: React.MouseEvent) {
+    e.stopPropagation();
+    setAssignments((prev) =>
+      prev.map((a) => (a.line_code === lineCode ? { ...a, is_highlighted: !a.is_highlighted } : a))
+    );
+  }
+
+  function handleChangeLineStaff(lineCode: string, newStaffId: string | null) {
+    const foundStaff = staff.find((s) => s.id === newStaffId) ?? null;
+    setAssignments((prev) =>
+      prev.map((a) => {
+        if (a.line_code !== lineCode) return a;
+        if (!foundStaff) {
+          return {
+            ...a,
+            staff_id: null,
+            staff_name: "",
+            is_transferred: false,
+            transfer_team_code: null,
+            is_locked_default: false,
+          };
+        }
+        const isOtherTeam = foundStaff.team_code !== teamCode;
+        return {
+          ...a,
+          staff_id: foundStaff.id,
+          staff_name: foundStaff.full_name,
+          is_transferred: isOtherTeam,
+          transfer_team_code: isOtherTeam ? foundStaff.team_code : null,
+          is_locked_default: false,
+        };
+      })
+    );
+  }
+
+  function handleSetTransferTeamBadge(lineCode: string, badgeTeam: TeamCode | null) {
+    setAssignments((prev) =>
+      prev.map((a) =>
+        a.line_code === lineCode
+          ? {
+              ...a,
+              is_transferred: Boolean(badgeTeam),
+              transfer_team_code: badgeTeam,
+            }
+          : a
+      )
+    );
+  }
+
+  async function persistCurrentShift() {
+    const saved = await saveShift({
+      id: editingRecordId,
+      shift_date: shiftDate,
+      team_code: teamCode,
+      shift_type: shiftType,
+      period_type: periodType,
+      note,
+      assignments_snapshot: assignments,
+    });
+    setEditingRecordId(saved.id);
+    return saved;
+  }
+
+  async function handleExportPng() {
+    if (!exportRef.current) return;
+    setExporting(true);
+    try {
+      await persistCurrentShift();
+      const dataUrl = await toPng(exportRef.current, {
+        cacheBust: true,
+        pixelRatio: 3,
+        backgroundColor: "#EEF3FA",
+      });
+      const link = document.createElement("a");
+      const shiftTag = shiftType === "day" ? "CaNgay" : "CaDem";
+      link.download = `ViTriTruc_RTG_${teamCode}_${shiftTag}_${shiftDate}.png`;
+      link.href = dataUrl;
+      link.click();
+      showToast("Đã xuất ảnh PNG sắc nét (3x) và tự động lưu vào Lịch sử các ca đã cắt!");
+    } catch {
+      showToast("Không thể xuất ảnh PNG. Vui lòng thử lại.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function handleCopyImage() {
+    if (!exportRef.current) return;
+    setExporting(true);
+    try {
+      await persistCurrentShift();
+      const blob = await toBlob(exportRef.current, {
+        cacheBust: true,
+        pixelRatio: 2.5,
+        backgroundColor: "#EEF3FA",
+      });
+      if (!blob) throw new Error("Empty blob");
+      if (navigator.clipboard && typeof ClipboardItem !== "undefined") {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        showToast("Đã copy ảnh vào khay nhớ tạm (sẵn sàng dán thẳng vào Zalo)!");
+      } else {
+        showToast("Trình duyệt không hỗ trợ copy ảnh trực tiếp — hãy dùng nút Xuất file PNG.");
+      }
+    } catch {
+      showToast("Không thể copy ảnh trên trình duyệt này — hãy dùng nút Xuất file PNG.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const dutyCount = rosterInfo.dutyStaff.length;
+  const diffCount = dutyCount - activeVehicleCount;
+  const editingSlot = editingLineModal ? assignments.find((a) => a.line_code === editingLineModal) ?? null : null;
+  const assignmentMap = useMemo(() => new Map(assignments.map((a) => [a.line_code, a])), [assignments]);
+
+  return (
+    <div className="space-y-4 sm:space-y-5">
+      {/* Header + Stepper */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-[#0F295C] tracking-tight">
+            CẮT CA TRỰC PHƯƠNG TIỆN RTG
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            {TEAM_LABELS[teamCode]} • {shiftType === "day" ? "Ca Ngày" : "Ca Đêm"} •{" "}
+            {formatVietnameseFullDate(shiftDate)}
+          </p>
+        </div>
+
+        <Link
+          href="/lich-su"
+          className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-bold text-slate-700 hover:bg-slate-50 self-start sm:self-auto"
+        >
+          <History className="h-4 w-4 text-blue-600" aria-hidden="true" />
+          Lịch sử ({shifts.length})
+        </Link>
+      </div>
+
+      {/* 4-Step Progress Indicator */}
+      <ol className="grid grid-cols-4 gap-1.5 sm:gap-2 rounded-2xl bg-white p-2 border border-slate-200 shadow-2xs">
+        {[
+          { num: 1 as const, label: "Thiết lập ca" },
+          { num: 2 as const, label: "Điểm danh" },
+          { num: 3 as const, label: "Bố trí vị trí" },
+          { num: 4 as const, label: "Xem & Xuất PNG" },
+        ].map((item) => {
+          const isCurrent = step === item.num;
+          const isDone = step > item.num;
+          const canJump = item.num < step || (item.num === 2 && step >= 1);
+          return (
+            <li key={item.num}>
+              <button
+                type="button"
+                disabled={!canJump && !isCurrent}
+                onClick={() => {
+                  if (item.num < step) setStep(item.num);
+                }}
+                className={cn(
+                  "w-full rounded-xl px-2 py-2 text-center transition-all cursor-pointer disabled:cursor-default",
+                  isCurrent
+                    ? "bg-[#0F295C] text-white shadow-xs"
+                    : isDone
+                    ? "bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                    : "bg-slate-50 text-slate-400"
+                )}
+              >
+                <div className="text-[11px] font-extrabold">Bước {item.num}</div>
+                <div className="text-[11px] sm:text-xs font-bold truncate">{item.label}</div>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+
+      {toast && (
+        <div
+          role="status"
+          className="rounded-2xl bg-emerald-600 text-white px-4 py-3 text-sm font-semibold shadow-md flex items-center gap-2"
+        >
+          <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* BƯỚC 1: THIẾT LẬP THÔNG TIN CA TRỰC                               */}
+      {/* ================================================================= */}
+      {step === 1 && (
+        <Card className="max-w-2xl mx-auto">
+          <CardHeader className="border-b border-slate-100">
+            <CardTitle>Bước 1: Thiết lập thông tin ca trực</CardTitle>
+            <CardDescription>
+              Chọn ngày trực, ca vận hành, khung giờ Ngày/Đêm và chế độ định biên nửa tháng.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="pt-5 space-y-5">
+            {/* Date Picker */}
+            <div>
+              <label htmlFor="shift-date" className="block text-xs font-bold uppercase tracking-wide text-slate-500 mb-1.5">
+                Ngày / Tháng / Năm
+              </label>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                <div className="relative flex-1">
+                  <CalendarDays
+                    className="h-4 w-4 text-blue-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="shift-date"
+                    type="date"
+                    value={shiftDate}
+                    onChange={(e) => handleDateChange(e.target.value)}
+                    className="w-full min-h-12 rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 text-base font-bold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  />
+                </div>
+                <div className="rounded-xl bg-blue-50 border border-blue-200 px-4 py-2.5 text-sm font-bold text-[#0F295C]">
+                  {formatVietnameseFullDate(shiftDate)}
+                </div>
+              </div>
+            </div>
+
+            {/* Team Selector */}
+            <div>
+              <span className="block text-xs font-bold uppercase tracking-wide text-slate-500 mb-1.5">
+                Chọn Ca vận hành (tự ghi nhớ cho lần sau)
+              </span>
+              <div className="grid grid-cols-3 gap-2.5">
+                {TEAM_CODES.map((tc) => (
+                  <button
+                    key={tc}
+                    type="button"
+                    onClick={() => handleSelectTeam(tc)}
+                    className={cn(
+                      "min-h-13 rounded-2xl border-2 text-base font-extrabold transition-all cursor-pointer",
+                      teamCode === tc
+                        ? "bg-[#0F295C] text-white border-[#0F295C] shadow-md"
+                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                    )}
+                  >
+                    {TEAM_LABELS[tc]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Day vs Night Shift */}
+            <div>
+              <span className="block text-xs font-bold uppercase tracking-wide text-slate-500 mb-1.5">
+                Loại Ca trực
+              </span>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShiftType("day")}
+                  className={cn(
+                    "min-h-14 rounded-2xl border-2 flex items-center justify-center gap-2.5 text-base font-extrabold transition-all cursor-pointer",
+                    shiftType === "day"
+                      ? "bg-blue-600 text-white border-blue-600 shadow-md"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                  )}
+                >
+                  <Sun className="h-5 w-5" aria-hidden="true" />
+                  Ca Ngày
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShiftType("night")}
+                  className={cn(
+                    "min-h-14 rounded-2xl border-2 flex items-center justify-center gap-2.5 text-base font-extrabold transition-all cursor-pointer",
+                    shiftType === "night"
+                      ? "bg-[#0F295C] text-white border-[#0F295C] shadow-md"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                  )}
+                >
+                  <Moon className="h-5 w-5" aria-hidden="true" />
+                  Ca Đêm
+                </button>
+              </div>
+            </div>
+
+            {/* 15 Days First Half vs Second Half */}
+            <div>
+              <span className="block text-xs font-bold uppercase tracking-wide text-slate-500 mb-1.5">
+                Chế độ nhân sự mặc định (tự chọn theo ngày 01–15 / 16–31)
+              </span>
+              <div className="grid grid-cols-2 gap-3">
+                {(
+                  [
+                    { id: "first_half", title: "15 ngày đầu tháng", sub: "Ngày 01 – 15" },
+                    { id: "second_half", title: "15 ngày cuối tháng", sub: "Ngày 16 – 31" },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setPeriodType(item.id)}
+                    className={cn(
+                      "min-h-14 rounded-2xl border-2 px-3 py-2 text-center transition-all cursor-pointer",
+                      periodType === item.id
+                        ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                    )}
+                  >
+                    <div className="text-sm sm:text-base font-extrabold">{item.title}</div>
+                    <div
+                      className={cn(
+                        "text-[11px] font-semibold",
+                        periodType === item.id ? "text-blue-100" : "text-slate-500"
+                      )}
+                    >
+                      {item.sub}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-2">
+              <Button size="lg" className="w-full" onClick={() => setStep(2)}>
+                Tiếp tục: Điểm danh quân số
+                <ArrowRight className="h-5 w-5" aria-hidden="true" />
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* ================================================================= */}
+      {/* BƯỚC 2: ĐIỂM DANH NHÂN SỰ NGHỈ, ĐỔI CA & TĂNG CƯỜNG               */}
+      {/* ================================================================= */}
+      {step === 2 && (
+        <div className="space-y-4">
+          {/* Sticky Counter Bar */}
+          <div
+            className={cn(
+              "sticky top-2 lg:top-16 z-20 rounded-2xl border-2 px-4 py-3.5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-colors",
+              diffCount === 0
+                ? "bg-emerald-50 border-emerald-400 text-emerald-950"
+                : diffCount < 0
+                ? "bg-red-50 border-red-400 text-red-950"
+                : "bg-amber-50 border-amber-400 text-amber-950"
+            )}
+          >
+            <div className="flex items-center gap-2.5">
+              {diffCount === 0 ? (
+                <CheckCircle2 className="h-6 w-6 text-emerald-600 shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertCircle
+                  className={cn("h-6 w-6 shrink-0", diffCount < 0 ? "text-red-600" : "text-amber-600")}
+                  aria-hidden="true"
+                />
+              )}
+              <div>
+                <div className="text-base font-extrabold">
+                  Quân số trực: {dutyCount}/{activeVehicleCount} —{" "}
+                  {diffCount === 0
+                    ? "Đủ quân số"
+                    : diffCount < 0
+                    ? `Thiếu ${Math.abs(diffCount)} người`
+                    : `Dư ${diffCount} người`}
+                </div>
+                <div className="text-xs font-medium opacity-80">
+                  {TEAM_LABELS[teamCode]} • {shiftType === "day" ? "Ca Ngày" : "Ca Đêm"} •{" "}
+                  {periodType === "first_half" ? "15 ngày đầu tháng" : "15 ngày cuối tháng"} •{" "}
+                  {rosterInfo.transferredRoster.length} đổi ca/tăng cường
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setReinforceTeamFilter("ALL");
+                  setReinforceModalOpen(true);
+                }}
+              >
+                <UserPlus className="h-4 w-4 text-purple-700" aria-hidden="true" />
+                Thêm Đổi ca / Tăng cường
+              </Button>
+            </div>
+          </div>
+
+          {/* Transferred / Reinforced Staff Pills */}
+          {rosterInfo.transferredRoster.length > 0 && (
+            <Card className="border-purple-200 bg-purple-50/40">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm text-purple-950 flex items-center gap-2">
+                  <UserPlus className="h-4 w-4 text-purple-700" aria-hidden="true" />
+                  Nhân sự Đổi ca / Tăng cường ({rosterInfo.transferredRoster.length})
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-wrap gap-2">
+                {rosterInfo.transferredRoster.map((s) => (
+                  <div
+                    key={s.id}
+                    className="inline-flex items-center gap-2 rounded-xl bg-white border border-purple-200 px-3 py-1.5 text-sm font-bold text-slate-900 shadow-2xs"
+                  >
+                    <span>{s.full_name}</span>
+                    <Badge variant="dc">{TEAM_LABELS[s.team_code]}</Badge>
+                    <button
+                      type="button"
+                      onClick={() => toggleTransferred(s.id)}
+                      aria-label={`Gỡ ${s.full_name}`}
+                      className="text-slate-400 hover:text-red-600 text-xs font-extrabold px-1 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Main Team Attendance List */}
+          <Card>
+            <CardHeader className="border-b border-slate-100 pb-3">
+              <CardTitle className="text-base">
+                Danh sách nhân sự {TEAM_LABELS[teamCode]} ({rosterInfo.teamRoster.length} người)
+              </CardTitle>
+              <CardDescription>
+                Chạm vào nút <strong>Nghỉ</strong> để đánh dấu vắng mặt. Quy tắc đặc biệt (VD: Lê Ngọc Cường) tự động kích hoạt theo ngày & loại ca.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {rosterInfo.teamRoster.map(({ staff: s, eligibility, isAbsent, lockedLine, includedInDuty }) => (
+                <div
+                  key={s.id}
+                  className={cn(
+                    "rounded-2xl border p-3 flex items-center justify-between gap-2 transition-all",
+                    !eligibility.eligible
+                      ? "bg-slate-100/80 border-slate-200 opacity-75"
+                      : isAbsent
+                      ? "bg-red-50/70 border-red-200"
+                      : lockedLine
+                      ? "bg-blue-50/70 border-blue-300"
+                      : "bg-white border-slate-200"
+                  )}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={cn(
+                          "text-sm font-bold truncate",
+                          !includedInDuty ? "text-slate-500 line-through" : "text-slate-900"
+                        )}
+                      >
+                        {s.full_name}
+                      </span>
+                      {lockedLine && (
+                        <Badge variant="navy">
+                          <Lock className="h-3 w-3" aria-hidden="true" />
+                          {lockedLine} (Mặc định)
+                        </Badge>
+                      )}
+                    </div>
+
+                    {!eligibility.eligible ? (
+                      <p className="text-[11px] font-bold text-amber-800">
+                        Tự động loại: {eligibility.reason}
+                        {s.default_line_code ? ` (mở khóa ${s.default_line_code})` : ""}
+                      </p>
+                    ) : isAbsent ? (
+                      <p className="text-[11px] font-bold text-red-700">
+                        Đã tích Nghỉ{s.default_line_code ? ` — đã mở khóa ${s.default_line_code}` : ""}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] font-semibold text-emerald-700">Có mặt trực ca</p>
+                    )}
+                  </div>
+
+                  {eligibility.eligible ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleAbsent(s.id)}
+                      className={cn(
+                        "min-h-10 shrink-0 rounded-xl px-3 text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                        isAbsent
+                          ? "bg-red-600 text-white border-red-600 hover:bg-red-700"
+                          : "bg-slate-50 text-slate-700 border-slate-300 hover:bg-red-50 hover:text-red-700 hover:border-red-300"
+                      )}
+                    >
+                      {isAbsent ? (
+                        <>
+                          <UserX className="h-3.5 w-3.5" aria-hidden="true" />
+                          Nghỉ
+                        </>
+                      ) : (
+                        <>
+                          <UserCheck className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                          Trực
+                        </>
+                      )}
+                    </button>
+                  ) : (
+                    <Badge variant="muted">Tự loại</Badge>
+                  )}
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+
+          {/* Bottom Step Navigation */}
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <Button variant="outline" size="lg" onClick={() => setStep(1)}>
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              Quay lại
+            </Button>
+            <Button size="lg" onClick={goToStep3}>
+              Tiếp tục: Bố trí vị trí
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* BƯỚC 3: BỐ TRÍ VỊ TRÍ TRỰC PHƯƠNG TIỆN (LINE A & LINE B)          */}
+      {/* ================================================================= */}
+      {step === 3 && (
+        <div className="space-y-4">
+          {/* Toolbar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-2xl bg-white border border-slate-200 p-3.5 shadow-2xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="amber" onClick={() => runFairAutoAssign(1)}>
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                Gợi ý tự động công bằng
+              </Button>
+              {selectedSwapLine && (
+                <div className="inline-flex items-center gap-2 rounded-xl bg-blue-600 text-white px-3 py-2 text-xs font-bold">
+                  <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
+                  Đang chọn {selectedSwapLine} — Chạm dòng thứ 2 để đổi chỗ
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSwapLine(null)}
+                    className="ml-1 underline cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 font-medium">
+              Mẹo: Chạm 2 dòng để <strong>đổi chỗ</strong> • Chạm mã Line để bật/tắt <strong>màu xanh nổi bật</strong> • Chạm bút để đổi người / huy hiệu <strong>Ca tăng cường</strong>.
+            </p>
+          </div>
+
+          {/* Fatigue & Validation Alerts */}
+          {!validation.valid && (
+            <div className="rounded-2xl border-2 border-red-400 bg-red-50 p-3.5 text-sm text-red-900 space-y-1">
+              <div className="font-extrabold flex items-center gap-2">
+                <AlertCircle className="h-5 w-5 text-red-600 shrink-0" aria-hidden="true" />
+                Phát hiện xung đột cần xử lý trước khi xuất:
+              </div>
+              <ul className="list-disc pl-6 text-xs font-semibold space-y-0.5">
+                {validation.errors.map((err, i) => (
+                  <li key={i}>{err}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {fatigueWarnings.length > 0 && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-1">
+              <div className="font-extrabold flex items-center gap-1.5 text-sm">
+                <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" aria-hidden="true" />
+                Cảnh báo sức khỏe & xoay vòng ca trực ({fatigueWarnings.length})
+              </div>
+              <ul className="list-disc pl-5 space-y-0.5 font-medium">
+                {fatigueWarnings.map((w, i) => (
+                  <li key={`${w.staff_id}-${i}`}>{w.message}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Two Columns: LINE A & LINE B */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {[
+              { title: "LINE A (A01 – A12)", codes: LINE_A_CODES },
+              { title: "LINE B (B01 – B12)", codes: LINE_B_CODES },
+            ].map((col) => (
+              <Card key={col.title} className="overflow-hidden">
+                <div className="bg-gradient-to-r from-[#0D2C6B] to-[#1649A3] text-white px-4 py-2.5 flex items-center justify-between">
+                  <span className="text-sm font-extrabold tracking-wide">{col.title}</span>
+                  <span className="text-[11px] font-semibold text-blue-100">Chạm dòng để Tap-to-Swap</span>
+                </div>
+                <div className="p-2.5 space-y-2">
+                  {col.codes.map((code) => {
+                    const row = assignmentMap.get(code);
+                    if (!row) return null;
+                    const isSelected = selectedSwapLine === code;
+                    const isDupStaff = Boolean(row.staff_id && validation.duplicateStaffIds.has(row.staff_id));
+                    const isMaint = row.vehicle_status === "maintenance";
+
+                    return (
+                      <div
+                        key={code}
+                        onClick={() => handleTapRowForSwap(code)}
+                        className={cn(
+                          "rounded-xl border p-2.5 flex items-center justify-between gap-2 transition-all cursor-pointer select-none",
+                          isSelected
+                            ? "border-blue-600 ring-2 ring-blue-500/40 bg-blue-50"
+                            : isDupStaff
+                            ? "border-red-500 bg-red-50"
+                            : row.is_highlighted
+                            ? "border-blue-600 bg-gradient-to-r from-[#165CC8] to-[#2478EC] text-white shadow-xs"
+                            : isMaint
+                            ? "border-dashed border-red-300 bg-red-50/50"
+                            : "border-slate-200 bg-slate-50/70 hover:bg-blue-50/50"
+                        )}
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          {/* Line Code Button (tap to toggle highlight) */}
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleLineHighlight(code, e)}
+                            title="Chạm để bật/tắt màu xanh dương nổi bật"
+                            className={cn(
+                              "h-9 w-11 shrink-0 rounded-lg text-xs font-extrabold transition-colors cursor-pointer",
+                              row.is_highlighted
+                                ? "bg-white/25 text-white hover:bg-white/35"
+                                : "bg-blue-100/90 text-[#0F295C] hover:bg-blue-200"
+                            )}
+                          >
+                            {code}
+                          </button>
+
+                          {/* Vehicle Code Badge */}
+                          <span className="h-9 w-11 shrink-0 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-xs font-extrabold inline-flex items-center justify-center">
+                            {row.vehicle_code}
+                          </span>
+
+                          {/* Staff Name */}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  "text-sm font-bold truncate",
+                                  row.is_highlighted
+                                    ? "text-white"
+                                    : isMaint
+                                    ? "text-red-700"
+                                    : row.staff_id
+                                    ? "text-slate-900"
+                                    : "text-slate-400 italic"
+                                )}
+                              >
+                                {isMaint ? "Đang bảo dưỡng" : row.staff_name || "Chưa bố trí"}
+                              </span>
+                              {row.is_locked_default && (
+                                <Lock
+                                  className={cn("h-3.5 w-3.5 shrink-0", row.is_highlighted ? "text-amber-200" : "text-blue-600")}
+                                  aria-label="Vị trí mặc định đã khóa"
+                                />
+                              )}
+                            </div>
+                            {isMaint && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-red-700">
+                                <Wrench className="h-3 w-3" aria-hidden="true" /> Xe bảo dưỡng
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Right Controls: Team badge (Ca 1/2/3) + Edit button */}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {row.is_transferred && !isMaint && (
+                            <span
+                              className={cn(
+                                "rounded-full px-2.5 py-0.5 text-[11px] font-extrabold border whitespace-nowrap",
+                                row.is_highlighted
+                                  ? "bg-white text-purple-700 border-white"
+                                  : "bg-purple-100 text-purple-800 border-purple-200"
+                              )}
+                            >
+                              {row.transfer_team_code ? TEAM_LABELS[row.transfer_team_code] : "Ca khác"}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingLineModal(code);
+                            }}
+                            aria-label={`Đổi nhân sự tại ${code}`}
+                            className={cn(
+                              "h-9 w-9 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer",
+                              row.is_highlighted
+                                ? "bg-white/15 text-white hover:bg-white/25"
+                                : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+                            )}
+                          >
+                            <Edit3 className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Card>
+            ))}
+          </div>
+
+          {/* Shift Note Box + Quick Suggestions from System Settings */}
+          <Card>
+            <CardContent className="p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="shift-note" className="block text-xs font-extrabold uppercase tracking-wide text-amber-800">
+                  GHI CHÚ CA (hiển thị dưới chân ảnh xuất PNG)
+                </label>
+                <Link
+                  href="/cai-dat?tab=notes"
+                  className="text-xs font-bold text-blue-600 hover:text-blue-800 underline underline-offset-2"
+                >
+                  Cấu hình ghi chú mặc định
+                </Link>
+              </div>
+              <RichNoteEditor
+                id="shift-note"
+                value={note}
+                onChange={(nextHtml) => {
+                  setNoteTouched(true);
+                  setNote(nextHtml);
+                }}
+                placeholder="Nhập ghi chú ca (giữ nguyên xuống dòng, in đậm, chữ nhạt như Cài đặt)..."
+                minHeightClass="min-h-24"
+              />
+              {shiftNoteSettings.quick_notes.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {shiftNoteSettings.quick_notes.map((presetNote, idx) => {
+                    const label = extractPlainTextFromNote(presetNote);
+                    return (
+                      <button
+                        key={`${idx}-${label.slice(0, 24)}`}
+                        type="button"
+                        onClick={() => {
+                          setNoteTouched(true);
+                          setNote(presetNote);
+                        }}
+                        className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer text-left"
+                      >
+                        + {label.length > 70 ? `${label.slice(0, 70)}…` : label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Navigation */}
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <Button variant="outline" size="lg" onClick={() => setStep(2)}>
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              Điểm danh lại
+            </Button>
+            <Button
+              size="lg"
+              disabled={!validation.valid}
+              onClick={() => setStep(4)}
+            >
+              Xác nhận & Xem trước
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* BƯỚC 4: XEM TRƯỚC HÌNH ẢNH & XUẤT FILE PNG                        */}
+      {/* ================================================================= */}
+      {step === 4 && (
+        <div className="space-y-4">
+          {/* Action Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-white border border-slate-200 p-4 shadow-xs">
+            <Button variant="outline" size="lg" onClick={() => setStep(3)}>
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              Chỉnh sửa lại
+            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="lg" disabled={exporting} onClick={() => void handleCopyImage()}>
+                <Copy className="h-4 w-4" aria-hidden="true" />
+                Copy ảnh
+              </Button>
+              <Button size="lg" disabled={exporting} onClick={() => void handleExportPng()}>
+                <Download className="h-5 w-5" aria-hidden="true" />
+                {exporting ? "Đang xuất PNG..." : "Xuất file PNG"}
+              </Button>
+            </div>
+          </div>
+
+          {/* Scrollable Preview Frame */}
+          <Card className="p-3 sm:p-5 bg-slate-200/70">
+            <p className="text-xs font-semibold text-slate-600 mb-3 text-center">
+              Bản xem trước chuẩn gửi Zalo — File PNG xuất ra độ phân giải cao (3x), không vỡ chữ trên điện thoại.
+            </p>
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Xem trước ảnh vị trí trực RTG"
+              className="overflow-x-auto pb-2 flex justify-start lg:justify-center"
+            >
+              <ShiftExportBoard
+                ref={exportRef}
+                teamCode={teamCode}
+                shiftType={shiftType}
+                shiftDate={shiftDate}
+                assignments={assignments}
+                note={note}
+              />
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MODAL: CHỌN NHÂN SỰ ĐỔI CA / TĂNG CƯỜNG (TỪ 2 CA CÒN LẠI)         */}
+      {/* ================================================================= */}
+      <ModalDialog
+        open={reinforceModalOpen}
+        onClose={() => setReinforceModalOpen(false)}
+        title="Thêm nhân sự Đổi ca / Tăng cường"
+        description={`Chọn nhân sự từ ${otherTeamCodes.map((tc) => TEAM_LABELS[tc]).join(" hoặc ")} sang hỗ trợ ${TEAM_LABELS[teamCode]}. Hệ thống tự gắn huy hiệu theo Ca tương ứng (VD: ${TEAM_LABELS[otherTeamCodes[0]]}, ${TEAM_LABELS[otherTeamCodes[1]]}).`}
+      >
+        <div className="space-y-3">
+          {/* Quick Team Filter Buttons (e.g., Ca 1 reporting -> buttons Ca 2 & Ca 3) */}
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => setReinforceTeamFilter("ALL")}
+              className={cn(
+                "min-h-11 rounded-xl border text-xs sm:text-sm font-extrabold transition-all cursor-pointer",
+                reinforceTeamFilter === "ALL"
+                  ? "bg-[#0F295C] text-white border-[#0F295C] shadow-xs"
+                  : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+              )}
+            >
+              Tất cả ({otherTeamCodes.map((c) => TEAM_LABELS[c]).join(" & ")})
+            </button>
+            {otherTeamCodes.map((tc) => {
+              const countSelected = staff.filter(
+                (s) => s.is_active && s.team_code === tc && transferredStaffIds.has(s.id)
+              ).length;
+              return (
+                <button
+                  key={tc}
+                  type="button"
+                  onClick={() => setReinforceTeamFilter(tc)}
+                  className={cn(
+                    "min-h-11 rounded-xl border text-sm font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5",
+                    reinforceTeamFilter === tc
+                      ? "bg-purple-600 text-white border-purple-600 shadow-xs"
+                      : "bg-purple-50/70 text-purple-900 border-purple-200 hover:bg-purple-100"
+                  )}
+                >
+                  <span>{TEAM_LABELS[tc]}</span>
+                  {countSelected > 0 && (
+                    <span
+                      className={cn(
+                        "rounded-full px-1.5 py-0.5 text-[10px] font-extrabold",
+                        reinforceTeamFilter === tc ? "bg-white text-purple-700" : "bg-purple-600 text-white"
+                      )}
+                    >
+                      {countSelected}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <input
+            type="search"
+            value={reinforceSearch}
+            onChange={(e) => setReinforceSearch(e.target.value)}
+            placeholder="Tìm theo họ tên..."
+            className="w-full min-h-11 rounded-xl border border-slate-300 px-3.5 text-sm"
+          />
+          <div className="max-h-80 overflow-y-auto space-y-2 pr-1">
+            {otherTeamStaff.map((s) => {
+              const selected = transferredStaffIds.has(s.id);
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => toggleTransferred(s.id)}
+                  className={cn(
+                    "w-full rounded-xl border p-3 flex items-center justify-between text-left transition-all cursor-pointer",
+                    selected
+                      ? "bg-purple-50 border-purple-400"
+                      : "bg-white border-slate-200 hover:bg-slate-50"
+                  )}
+                >
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">{s.full_name}</div>
+                    <div className="text-xs text-slate-500">Thuộc {TEAM_LABELS[s.team_code]}</div>
+                  </div>
+                  <Badge variant={selected ? "dc" : "muted"}>
+                    {selected ? `Đã chọn (${TEAM_LABELS[s.team_code]})` : `+ Chọn (${TEAM_LABELS[s.team_code]})`}
+                  </Badge>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex justify-end pt-2">
+            <Button onClick={() => setReinforceModalOpen(false)}>Xong</Button>
+          </div>
+        </div>
+      </ModalDialog>
+
+      {/* ================================================================= */}
+      {/* MODAL: CHỈNH SỬA NHANH 1 LINE (ĐỔI NGƯỜI / HUY HIỆU CA)           */}
+      {/* ================================================================= */}
+      <ModalDialog
+        open={Boolean(editingSlot)}
+        onClose={() => setEditingLineModal(null)}
+        title={editingSlot ? `Chỉnh sửa vị trí ${editingSlot.line_code} (${editingSlot.vehicle_code})` : ""}
+        description="Chọn nhanh nhân sự trực tại Line này hoặc điều chỉnh huy hiệu Ca tăng cường và màu nền nổi bật."
+      >
+        {editingSlot && (
+          <div className="space-y-4">
+            <div>
+              <label htmlFor="quick-staff-select" className="block text-xs font-bold uppercase text-slate-500 mb-1.5">
+                Nhân viên vận hành
+              </label>
+              <select
+                id="quick-staff-select"
+                value={editingSlot.staff_id ?? ""}
+                onChange={(e) => handleChangeLineStaff(editingSlot.line_code, e.target.value || null)}
+                className="w-full min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-bold text-slate-900"
+              >
+                <option value="">— Để trống —</option>
+                {TEAM_CODES.map((tc) => (
+                  <optgroup key={tc} label={TEAM_LABELS[tc]}>
+                    {staff
+                      .filter((s) => s.is_active && s.team_code === tc)
+                      .sort((a, b) => a.full_name.localeCompare(b.full_name, "vi"))
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.full_name} {tc !== teamCode ? `(${TEAM_LABELS[tc]})` : ""}
+                        </option>
+                      ))}
+                  </optgroup>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-2">
+              <span className="block text-xs font-bold uppercase text-slate-500">
+                Huy hiệu Ca đổi ca / tăng cường
+              </span>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSetTransferTeamBadge(editingSlot.line_code, null)}
+                  className={cn(
+                    "min-h-10 rounded-xl border px-2 text-xs font-bold cursor-pointer",
+                    !editingSlot.is_transferred
+                      ? "bg-[#0F295C] text-white border-[#0F295C]"
+                      : "bg-slate-50 text-slate-700 border-slate-300"
+                  )}
+                >
+                  Không gắn
+                </button>
+                {otherTeamCodes.map((tc) => (
+                  <button
+                    key={tc}
+                    type="button"
+                    onClick={() => handleSetTransferTeamBadge(editingSlot.line_code, tc)}
+                    className={cn(
+                      "min-h-10 rounded-xl border px-2 text-xs font-bold cursor-pointer",
+                      editingSlot.is_transferred && editingSlot.transfer_team_code === tc
+                        ? "bg-purple-600 text-white border-purple-600"
+                        : "bg-purple-50 text-purple-900 border-purple-200 hover:bg-purple-100"
+                    )}
+                  >
+                    Gắn {TEAM_LABELS[tc]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={(e) => handleToggleLineHighlight(editingSlot.line_code, e)}
+              className={cn(
+                "w-full min-h-11 rounded-xl border px-3 text-sm font-bold cursor-pointer",
+                editingSlot.is_highlighted
+                  ? "bg-blue-600 text-white border-blue-600"
+                  : "bg-slate-50 text-slate-700 border-slate-300"
+              )}
+            >
+              {editingSlot.is_highlighted ? "Nền xanh nổi bật ✓" : "Bật nền xanh nổi bật"}
+            </button>
+
+            <div className="flex justify-end pt-2">
+              <Button onClick={() => setEditingLineModal(null)}>Đóng</Button>
+            </div>
+          </div>
+        )}
+      </ModalDialog>
+    </div>
+  );
+}
+
+export default function CatCaPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-8 text-center text-sm font-semibold text-slate-500">
+          Đang mở trình cắt ca RTG...
+        </div>
+      }
+    >
+      <ShiftWizardContent />
+    </Suspense>
+  );
+}

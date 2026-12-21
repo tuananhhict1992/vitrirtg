@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+:root {
+  --rtg-navy: #0B1F4B;
+  --rtg-navy-mid: #10326E;
+  --rtg-blue: #1D63DC;
+  --rtg-teal: #0F8C8C;
+  --rtg-surface: #F1F5F9;
+  --target-size: 36px;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
+}
+
+html {
+  scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  background-color: var(--rtg-surface);
+}
+
+body {
+  background-color: var(--rtg-surface);
+  color: #0F172A;
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  overflow-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3 {
+  text-wrap: balance;
+}
+
+p, li {
+  text-wrap: pretty;
+}
+
+/* Native modal dialog scroll containment (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Safe area padding for fixed mobile navigation */
+.mobile-bottom-nav {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+  padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+}
+
+/* Accessible scrollable table wrapper with sticky headers */
+.rtg-table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.rtg-table-wrapper table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.rtg-table-wrapper thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+}
+
+.rtg-table-wrapper tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+}
+
+/* Tab indicator that does not rely on color alone */
+.rtg-tab[aria-selected="true"] {
+  position: relative;
+}
+
+.rtg-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0.5rem 0;
+  border-block-end: 3px solid currentColor;
+  border-radius: 999px;
+}
