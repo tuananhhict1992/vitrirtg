@@ -31,6 +31,7 @@ import {
   Sparkles,
   TrendingUp,
   Upload,
+  X,
 } from "lucide-react";
 import { useRtgStore } from "@/context/rtg-store";
 import {
@@ -63,6 +64,15 @@ import type { OcrExtractedRow, ProductivityMetric, ProductivityPreviewRow, TeamC
 
 function formatNumber(n: number): string {
   return new Intl.NumberFormat("vi-VN").format(Math.round(n));
+}
+
+interface QueuedOcrImage {
+  id: string;
+  file: File;
+  previewUrl: string;
+  status: "pending" | "processing" | "done" | "error";
+  rowCount?: number;
+  errorMessage?: string;
 }
 
 const METRIC_BUTTONS: Array<{
@@ -122,13 +132,12 @@ export default function SanLuongPage() {
   const [sortDesc, setSortDesc] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
 
-  // OCR Modal state
+  // OCR Modal state (supports multiple images at once!)
   const [ocrOpen, setOcrOpen] = useState(false);
   const [ocrYear, setOcrYear] = useState<number>(new Date().getFullYear());
   const [ocrMonth, setOcrMonth] = useState<number>(new Date().getMonth() + 1);
   const [ocrTargetMode, setOcrTargetMode] = useState<OcrTargetMode>("auto");
-  const [ocrImageFile, setOcrImageFile] = useState<File | null>(null);
-  const [ocrImagePreviewUrl, setOcrImagePreviewUrl] = useState<string | null>(null);
+  const [ocrImages, setOcrImages] = useState<QueuedOcrImage[]>([]);
   const [ocrLoading, setOcrLoading] = useState(false);
   const [ocrStage, setOcrStage] = useState<string>("");
   const [ocrSeconds, setOcrSeconds] = useState<number>(0);
@@ -210,54 +219,130 @@ export default function SanLuongPage() {
     );
   }
 
-  function handleSelectOcrFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setOcrImageFile(file);
+  function handleSelectOcrFiles(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+
+    const added: QueuedOcrImage[] = files.map((file, idx) => ({
+      id: `img-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+      status: "pending",
+    }));
+
+    setOcrImages((prev) => [...prev, ...added]);
     setOcrError(null);
-    setOcrSourceInfo(null);
+    e.target.value = "";
+  }
+
+  function handleRemoveOcrImage(id: string) {
+    setOcrImages((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
+    });
+  }
+
+  function handleClearAllOcrImages() {
+    setOcrImages((prev) => {
+      prev.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      return [];
+    });
     setPreviewRows([]);
     setRawOcrRows([]);
-    if (ocrImagePreviewUrl) URL.revokeObjectURL(ocrImagePreviewUrl);
-    setOcrImagePreviewUrl(URL.createObjectURL(file));
+    setOcrSourceInfo(null);
+    setOcrError(null);
   }
 
   async function handleRunGeminiOcr() {
-    if (!ocrImageFile) return;
+    if (ocrImages.length === 0) return;
     setOcrLoading(true);
     setOcrError(null);
     setOcrSourceInfo(null);
+
+    const startedAt = Date.now();
+    const totalCount = ocrImages.length;
+    setOcrImages((prev) => prev.map((img) => ({ ...img, status: "processing", errorMessage: undefined })));
+    setOcrStage(`Đang đọc song song ${totalCount} ảnh bằng Gemini Vision...`);
+
+    const allExtractedRows: OcrExtractedRow[] = [];
+    let detectedYear: number | null = null;
+    let detectedMonth: number | null = null;
+    let lastModelUsed = "gemini-3.5-flash-lite";
+    let completedCount = 0;
+    const failedMessages: string[] = [];
+
+    // Run up to 3 images concurrently for high speed while avoiding rate-limit spikes
+    const CONCURRENCY = 3;
+    let cursor = 0;
+
+    async function worker() {
+      while (cursor < ocrImages.length) {
+        const currentIndex = cursor++;
+        const item = ocrImages[currentIndex];
+        try {
+          const data = await extractProductivityFromImage(
+            item.file,
+            ocrTargetMode,
+            customApiKey
+          );
+          allExtractedRows.push(...data.rows);
+          if (data.detected_year && !detectedYear) detectedYear = data.detected_year;
+          if (data.detected_month && !detectedMonth) detectedMonth = data.detected_month;
+          if (data.model_used) lastModelUsed = data.model_used;
+
+          completedCount++;
+          setOcrStage(`Đã xử lý ${completedCount}/${totalCount} ảnh...`);
+          setOcrImages((prev) =>
+            prev.map((x) =>
+              x.id === item.id ? { ...x, status: "done", rowCount: data.rows.length } : x
+            )
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Lỗi đọc ảnh";
+          failedMessages.push(`Ảnh ${currentIndex + 1} (${item.file.name}): ${msg}`);
+          completedCount++;
+          setOcrStage(`Đã xử lý ${completedCount}/${totalCount} ảnh...`);
+          setOcrImages((prev) =>
+            prev.map((x) =>
+              x.id === item.id ? { ...x, status: "error", errorMessage: msg } : x
+            )
+          );
+        }
+      }
+    }
+
     try {
-      const data = await extractProductivityFromImage(
-        ocrImageFile,
-        ocrTargetMode,
-        customApiKey,
-        (stage) => setOcrStage(stage)
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, ocrImages.length) }, () => worker())
       );
 
-      if (data.rows.length === 0) {
-        setOcrError(
-          "AI đã đọc ảnh nhưng không tìm thấy dòng họ tên & sản lượng nào. Hãy thử chụp rõ và thẳng hơn phần bảng số liệu."
-        );
+      if (failedMessages.length > 0) {
+        setOcrError(failedMessages.join(" • "));
+        if (failedMessages.some((m) => /GEMINI_API_KEY|khóa API/i.test(m))) {
+          setShowApiKeyConfig(true);
+        }
+      }
+
+      if (allExtractedRows.length === 0) {
+        if (failedMessages.length === 0) {
+          setOcrError(
+            "AI đã đọc ảnh nhưng không tìm thấy dòng họ tên & sản lượng nào. Hãy thử chụp rõ và thẳng hơn phần bảng số liệu."
+          );
+        }
         return;
       }
 
-      const targetYear = data.detected_year ?? ocrYear;
-      const targetMonth = data.detected_month ?? ocrMonth;
+      const targetYear = detectedYear ?? ocrYear;
+      const targetMonth = detectedMonth ?? ocrMonth;
       setOcrYear(targetYear);
       setOcrMonth(targetMonth);
-      const secText = data.elapsed_ms ? ` (${(data.elapsed_ms / 1000).toFixed(1)}s)` : "";
+      const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
       setOcrSourceInfo(
-        `${data.source_title ? `${data.source_title} • ` : ""}Đọc được ${data.rows.length} dòng${secText} • Model: ${data.model_used ?? "gemini-3.5-flash-lite"}`
+        `Đã đọc ${totalCount - failedMessages.length}/${totalCount} ảnh (${allExtractedRows.length} dòng trích xuất, tự gộp trùng theo MAX) trong ${elapsedSec}s • Model: ${lastModelUsed}`
       );
-      setRawOcrRows(data.rows);
-      rebuildPreview(data.rows, targetYear, targetMonth);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Không thể phân tích ảnh sản lượng.";
-      setOcrError(msg);
-      if (/GEMINI_API_KEY|khóa API/i.test(msg)) {
-        setShowApiKeyConfig(true);
-      }
+      setRawOcrRows(allExtractedRows);
+      rebuildPreview(allExtractedRows, targetYear, targetMonth);
     } finally {
       setOcrLoading(false);
       setOcrStage("");
@@ -366,12 +451,16 @@ export default function SanLuongPage() {
     setSavingBatch(true);
     try {
       let storagePath: string | null = null;
-      if (ocrImageFile && session?.mode === "supabase") {
+      if (ocrImages.length > 0 && session?.mode === "supabase") {
         const supabase = getSupabaseBrowserClient();
         if (supabase) {
-          const path = `${ocrYear}/${String(ocrMonth).padStart(2, "0")}/${Date.now()}_${ocrImageFile.name}`;
-          const { error } = await supabase.storage.from("rtg-ops-ocr").upload(path, ocrImageFile);
-          if (!error) storagePath = path;
+          const uploadedPaths: string[] = [];
+          for (const item of ocrImages) {
+            const path = `${ocrYear}/${String(ocrMonth).padStart(2, "0")}/${Date.now()}_${item.file.name}`;
+            const { error } = await supabase.storage.from("rtg-ops-ocr").upload(path, item.file);
+            if (!error) uploadedPaths.push(path);
+          }
+          if (uploadedPaths.length > 0) storagePath = uploadedPaths.join(",");
         }
       }
 
@@ -384,10 +473,7 @@ export default function SanLuongPage() {
       });
 
       setOcrOpen(false);
-      setPreviewRows([]);
-      setRawOcrRows([]);
-      setOcrImageFile(null);
-      setOcrImagePreviewUrl(null);
+      handleClearAllOcrImages();
       showToast(
         `Đã lưu sản lượng Tháng ${ocrMonth}/${ocrYear} (${validToSave.length} nhân sự) theo quy tắc Keep-MAX!`
       );
@@ -950,12 +1036,13 @@ export default function SanLuongPage() {
                 ref={fileInputRef}
                 type="file"
                 accept="image/*"
+                multiple
                 className="hidden"
-                onChange={handleSelectOcrFile}
+                onChange={handleSelectOcrFiles}
               />
               <Button variant="outline" className="w-full" onClick={() => fileInputRef.current?.click()}>
                 <Camera className="h-4 w-4" aria-hidden="true" />
-                {ocrImageFile ? "Đổi ảnh khác" : "Chọn / Chụp ảnh"}
+                {ocrImages.length > 0 ? `Thêm ảnh (${ocrImages.length})` : "Chọn nhiều ảnh"}
               </Button>
             </div>
           </div>
@@ -1004,30 +1091,82 @@ export default function SanLuongPage() {
             )}
           </div>
 
-          {/* Selected Image Preview + Run OCR Button */}
-          {ocrImagePreviewUrl && (
-            <div className="flex flex-col sm:flex-row items-center gap-3 rounded-2xl border border-blue-200 bg-blue-50/40 p-3">
-              <img
-                src={ocrImagePreviewUrl}
-                alt="Ảnh bảng sản lượng đã chọn"
-                className="h-24 w-36 object-cover rounded-xl border border-slate-200 bg-white shrink-0"
-              />
-              <div className="flex-1 text-center sm:text-left min-w-0">
-                <p className="text-sm font-bold text-slate-900 truncate">{ocrImageFile?.name}</p>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {ocrLoading
-                    ? `${ocrStage || "Đang xử lý..."} (${ocrSeconds.toFixed(1)}s)`
-                    : "Bấm nút bên cạnh để Gemini trích xuất nhanh số liệu Tổng, Nâng hạ & Đảo chuyển."}
-                </p>
+          {/* Selected Multi-Image Queue + Run OCR Button */}
+          {ocrImages.length > 0 && (
+            <div className="rounded-2xl border border-blue-200 bg-blue-50/40 p-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-[#0F295C]">
+                  Đã chọn {ocrImages.length} ảnh bảng sản lượng
+                  {ocrLoading && ` — ${ocrStage} (${ocrSeconds.toFixed(1)}s)`}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={ocrLoading}
+                    onClick={handleClearAllOcrImages}
+                    className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                  >
+                    Xóa tất cả ảnh
+                  </Button>
+                  <Button onClick={() => void handleRunGeminiOcr()} disabled={ocrLoading}>
+                    {ocrLoading ? (
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    {ocrLoading
+                      ? `Đang đọc ${ocrImages.length} ảnh (${ocrSeconds.toFixed(1)}s)...`
+                      : `Trích xuất ${ocrImages.length} ảnh (AI OCR)`}
+                  </Button>
+                </div>
               </div>
-              <Button onClick={() => void handleRunGeminiOcr()} disabled={ocrLoading} className="w-full sm:w-auto">
-                {ocrLoading ? (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Sparkles className="h-4 w-4" aria-hidden="true" />
-                )}
-                {ocrLoading ? `Đang đọc (${ocrSeconds.toFixed(1)}s)...` : "Trích xuất bằng AI OCR"}
-              </Button>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                {ocrImages.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className={cn(
+                      "relative rounded-xl border bg-white p-1.5 space-y-1.5",
+                      item.status === "done"
+                        ? "border-emerald-300"
+                        : item.status === "error"
+                        ? "border-red-300"
+                        : item.status === "processing"
+                        ? "border-blue-400"
+                        : "border-slate-200"
+                    )}
+                  >
+                    <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg bg-slate-100">
+                      <img
+                        src={item.previewUrl}
+                        alt={`Ảnh ${idx + 1}: ${item.file.name}`}
+                        className="h-full w-full object-cover"
+                      />
+                      <button
+                        type="button"
+                        disabled={ocrLoading}
+                        onClick={() => handleRemoveOcrImage(item.id)}
+                        aria-label={`Gỡ ảnh ${idx + 1}`}
+                        className="absolute right-1 top-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-red-600 cursor-pointer disabled:opacity-40"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-1 px-0.5">
+                      <span className="text-[11px] font-bold text-slate-700 truncate">
+                        Ảnh {idx + 1}
+                      </span>
+                      {item.status === "pending" && <Badge variant="muted">Chờ đọc</Badge>}
+                      {item.status === "processing" && <Badge variant="default">Đang đọc</Badge>}
+                      {item.status === "done" && (
+                        <Badge variant="success">{item.rowCount ?? 0} dòng</Badge>
+                      )}
+                      {item.status === "error" && <Badge variant="danger">Lỗi</Badge>}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

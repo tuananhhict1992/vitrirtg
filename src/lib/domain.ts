@@ -943,7 +943,7 @@ export function buildProductivityMergePreview(params: {
     }
   }
 
-  return ocrRows.map((row, idx) => {
+  const rawPreviewRows: ProductivityPreviewRow[] = ocrRows.map((row, idx) => {
     const cleanLift = Math.max(0, Number(row.lift_value) || 0);
     const cleanShift = Math.max(0, Number(row.shifting_value) || 0);
     const rawTotal = Math.max(0, Number(row.productivity_value) || 0);
@@ -1009,6 +1009,47 @@ export function buildProductivityMergePreview(params: {
       include: true,
     };
   });
+
+  // Consolidate duplicate matched staff across multiple uploaded images using Keep-MAX
+  const consolidated: ProductivityPreviewRow[] = [];
+  const matchedIndexByStaffId = new Map<string, number>();
+
+  for (const row of rawPreviewRows) {
+    if (!row.matched_staff_id) {
+      consolidated.push(row);
+      continue;
+    }
+    const existingIdx = matchedIndexByStaffId.get(row.matched_staff_id);
+    if (existingIdx === undefined) {
+      matchedIndexByStaffId.set(row.matched_staff_id, consolidated.length);
+      consolidated.push(row);
+    } else {
+      const prev = consolidated[existingIdx];
+      const mergedOcrTotal = Math.max(prev.ocr_value, row.ocr_value);
+      const mergedOcrLift = Math.max(prev.ocr_lift_value, row.ocr_lift_value);
+      const mergedOcrShift = Math.max(prev.ocr_shifting_value, row.ocr_shifting_value);
+      const finalTotal = Math.max(prev.existing_value, mergedOcrTotal);
+      const finalLift = Math.max(prev.existing_lift_value, mergedOcrLift);
+      const finalShift = Math.max(prev.existing_shifting_value, mergedOcrShift);
+      const anyIncreased =
+        mergedOcrTotal > prev.existing_value ||
+        mergedOcrLift > prev.existing_lift_value ||
+        mergedOcrShift > prev.existing_shifting_value;
+
+      consolidated[existingIdx] = {
+        ...prev,
+        ocr_value: mergedOcrTotal,
+        ocr_lift_value: mergedOcrLift,
+        ocr_shifting_value: mergedOcrShift,
+        final_value: finalTotal,
+        final_lift_value: finalLift,
+        final_shifting_value: finalShift,
+        status: anyIncreased ? "increased" : "kept_max",
+      };
+    }
+  }
+
+  return consolidated;
 }
 
 export function applyProductivityMerge(

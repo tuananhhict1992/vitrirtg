@@ -338,6 +338,28 @@ describe("3. AI OCR khớp tên & quy tắc Keep-MAX trong cùng 1 tháng", () =
     assert.equal(aggregateProductivityForMonths(SEED_STAFF, r2, decMonths, "ALL", "lift").totalValue, 400);
     assert.equal(aggregateProductivityForMonths(SEED_STAFF, r2, decMonths, "ALL", "shifting").totalValue, 140);
   });
+
+  it("Chọn nhiều ảnh cùng lúc có dòng trùng nhau -> tự gộp thành 1 dòng theo giá trị MAX", () => {
+    const preview = buildProductivityMergePreview({
+      ocrRows: [
+        // Ảnh 1
+        { employee_name: "Phạm Như Tuấn", productivity_value: 410, lift_value: 300, shifting_value: 110, confidence: 0.95 },
+        // Ảnh 2 (bị trùng dòng Phạm Như Tuấn với số lớn hơn + thêm Lê Tuấn Anh)
+        { employee_name: "Phạm Như Tuấn", productivity_value: 525, lift_value: 380, shifting_value: 145, confidence: 0.96 },
+        { employee_name: "Lê Tuấn Anh", productivity_value: 460, lift_value: 330, shifting_value: 130, confidence: 0.96 },
+      ],
+      staffList: SEED_STAFF,
+      existingRecords: [],
+      year: 2026,
+      month: 12,
+    });
+
+    assert.equal(preview.length, 2, "Phải tự gộp dòng trùng nhân sự từ nhiều ảnh còn 2 dòng duy nhất");
+    const tuanRow = preview.find((r) => r.matched_staff_name === "Phạm Như Tuấn")!;
+    assert.equal(tuanRow.ocr_value, 525);
+    assert.equal(tuanRow.ocr_lift_value, 380);
+    assert.equal(tuanRow.ocr_shifting_value, 145);
+  });
 });
 
 describe("4. Chu kỳ năm vận hành (Tháng 10 năm trước -> hết Tháng 9 năm nay)", () => {
