@@ -388,6 +388,7 @@ export function getActiveDutyRoster(params: {
   shiftDate: string;
   shiftType: ShiftType;
   absentStaffIds: Set<string>;
+  forcedDutyStaffIds?: Set<string>;
   transferredStaffIds: Set<string>;
 }): {
   teamRoster: Array<{
@@ -414,6 +415,7 @@ export function getActiveDutyRoster(params: {
     shiftDate,
     shiftType,
     absentStaffIds,
+    forcedDutyStaffIds = new Set<string>(),
     transferredStaffIds,
   } = params;
   const activeTeamStaff = allStaff.filter((s) => s.team_code === teamCode && s.is_active);
@@ -434,11 +436,12 @@ export function getActiveDutyRoster(params: {
 
   const teamRoster = baseTeamList.map((staff) => {
     const eligibility = checkStaffShiftEligibility(staff, shiftDate, shiftType);
-    const isAbsent = absentStaffIds.has(staff.id);
-    const lockedLine = getLockedDefaultLine(staff, shiftDate, shiftType, absentStaffIds);
+    const isForcedDuty = forcedDutyStaffIds.has(staff.id);
+    const isAbsent = absentStaffIds.has(staff.id) || (!eligibility.eligible && !isForcedDuty);
+    const includedInDuty = !isAbsent;
+    const lockedLine = includedInDuty && staff.default_line_code ? staff.default_line_code : null;
     const configuredLine = presetLineAssignments[staff.id] ?? null;
-    const periodLine = lockedLine ?? (eligibility.eligible && !isAbsent ? configuredLine : null);
-    const includedInDuty = eligibility.eligible && !isAbsent;
+    const periodLine = lockedLine ?? (includedInDuty ? configuredLine : null);
     return { staff, eligibility, isAbsent, lockedLine, periodLine, includedInDuty };
   });
 

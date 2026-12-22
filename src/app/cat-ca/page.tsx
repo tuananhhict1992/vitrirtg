@@ -99,7 +99,9 @@ function ShiftWizardContent() {
 
   // Step 2 state
   const [absentStaffIds, setAbsentStaffIds] = useState<Set<string>>(() => new Set());
+  const [forcedDutyStaffIds, setForcedDutyStaffIds] = useState<Set<string>>(() => new Set());
   const [transferredStaffIds, setTransferredStaffIds] = useState<Set<string>>(() => new Set());
+  const [attendanceSearch, setAttendanceSearch] = useState("");
   const [reinforceModalOpen, setReinforceModalOpen] = useState(false);
   const [reinforceSearch, setReinforceSearch] = useState("");
   const [reinforceTeamFilter, setReinforceTeamFilter] = useState<TeamCode | "ALL">("ALL");
@@ -169,6 +171,7 @@ function ShiftWizardContent() {
     setTeamCode(nextTeam);
     setDefaultTeam(nextTeam);
     setAbsentStaffIds(new Set());
+    setForcedDutyStaffIds(new Set());
     setTransferredStaffIds(new Set());
     setReinforceTeamFilter("ALL");
   }
@@ -191,7 +194,7 @@ function ShiftWizardContent() {
     [currentPeriodPreset]
   );
 
-  // Compute Step 2 active duty roster (with per-staff period Line + automatic Lê Ngọc Cường rule!)
+  // Compute Step 2 active duty roster (full team list; user can toggle Trực / Nghỉ for anyone)
   const rosterInfo = useMemo(
     () =>
       getActiveDutyRoster({
@@ -202,9 +205,20 @@ function ShiftWizardContent() {
         shiftDate,
         shiftType,
         absentStaffIds,
+        forcedDutyStaffIds,
         transferredStaffIds,
       }),
-    [staff, presetStaffIds, presetLineAssignments, teamCode, shiftDate, shiftType, absentStaffIds, transferredStaffIds]
+    [
+      staff,
+      presetStaffIds,
+      presetLineAssignments,
+      teamCode,
+      shiftDate,
+      shiftType,
+      absentStaffIds,
+      forcedDutyStaffIds,
+      transferredStaffIds,
+    ]
   );
 
   // The other 2 teams available for quick selection (e.g., Ca 1 reporting -> Ca 2, Ca 3)
@@ -226,13 +240,41 @@ function ShiftWizardContent() {
   // Validation for Step 3
   const validation = useMemo(() => validateAssignments(assignments), [assignments]);
 
-  function toggleAbsent(staffId: string) {
-    setAbsentStaffIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(staffId)) next.delete(staffId);
-      else next.add(staffId);
-      return next;
-    });
+  function setStaffDutyStatus(staffId: string, onDuty: boolean) {
+    if (onDuty) {
+      setAbsentStaffIds((prev) => {
+        const next = new Set(prev);
+        next.delete(staffId);
+        return next;
+      });
+      setForcedDutyStaffIds((prev) => {
+        const next = new Set(prev);
+        next.add(staffId);
+        return next;
+      });
+    } else {
+      setAbsentStaffIds((prev) => {
+        const next = new Set(prev);
+        next.add(staffId);
+        return next;
+      });
+      setForcedDutyStaffIds((prev) => {
+        const next = new Set(prev);
+        next.delete(staffId);
+        return next;
+      });
+    }
+  }
+
+  function handleSetAllTeamDuty(onDuty: boolean) {
+    const teamIds = rosterInfo.teamRoster.map((r) => r.staff.id);
+    if (onDuty) {
+      setAbsentStaffIds(new Set());
+      setForcedDutyStaffIds(new Set(teamIds));
+    } else {
+      setAbsentStaffIds(new Set(teamIds));
+      setForcedDutyStaffIds(new Set());
+    }
   }
 
   function toggleTransferred(staffId: string) {
@@ -595,7 +637,7 @@ function ShiftWizardContent() {
               )}
             >
               <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-              Chập {left.line_code}–{right.line_code}
+              Phương tiện chạy 2 line
             </span>
             {isTransferred && (
               <span
@@ -749,7 +791,7 @@ function ShiftWizardContent() {
                 )}
               >
                 <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                Chập {first.line_code}–{second.line_code}
+                Phương tiện chạy 2 line
               </span>
             </div>
           </div>
@@ -1247,97 +1289,122 @@ function ShiftWizardContent() {
             </Card>
           )}
 
-          {/* Main Team Attendance List */}
+          {/* Main Team Attendance List (FULL roster of selected Ca — user sets Trực / Nghỉ for everyone) */}
           <Card>
-            <CardHeader className="border-b border-slate-100 pb-3">
-              <CardTitle className="text-base">
-                Danh sách nhân sự {TEAM_LABELS[teamCode]} ({rosterInfo.teamRoster.length} người)
-              </CardTitle>
-              <CardDescription>
-                Chạm vào nút <strong>Nghỉ</strong> để đánh dấu vắng mặt. Quy tắc đặc biệt (VD: Lê Ngọc Cường) tự động kích hoạt theo ngày & loại ca.
-              </CardDescription>
+            <CardHeader className="border-b border-slate-100 pb-3 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-base">
+                    Toàn bộ nhân sự {TEAM_LABELS[teamCode]} ({rosterInfo.teamRoster.length} người)
+                  </CardTitle>
+                  <CardDescription>
+                    Đang trực: <strong>{rosterInfo.teamRoster.filter((r) => r.includedInDuty).length}</strong> • Nghỉ:{" "}
+                    <strong>{rosterInfo.teamRoster.filter((r) => !r.includedInDuty).length}</strong> — Bấm chọn{" "}
+                    <strong>Trực</strong> hoặc <strong>Nghỉ</strong> cho từng người.
+                  </CardDescription>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button variant="outline" size="sm" onClick={() => handleSetAllTeamDuty(true)}>
+                    Tất cả Trực
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => handleSetAllTeamDuty(false)}>
+                    Tất cả Nghỉ
+                  </Button>
+                </div>
+              </div>
+              <input
+                type="search"
+                value={attendanceSearch}
+                onChange={(e) => setAttendanceSearch(e.target.value)}
+                placeholder={`Tìm nhanh nhân sự trong ${TEAM_LABELS[teamCode]}...`}
+                className="w-full sm:max-w-sm min-h-10 rounded-xl border border-slate-300 px-3.5 text-sm"
+              />
             </CardHeader>
             <CardContent className="pt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {rosterInfo.teamRoster.map(({ staff: s, eligibility, isAbsent, lockedLine, periodLine, includedInDuty }) => (
-                <div
-                  key={s.id}
-                  className={cn(
-                    "rounded-2xl border p-3 flex items-center justify-between gap-2 transition-all",
-                    !eligibility.eligible
-                      ? "bg-slate-100/80 border-slate-200 opacity-75"
-                      : isAbsent
-                      ? "bg-red-50/70 border-red-200"
-                      : lockedLine
-                      ? "bg-blue-50/70 border-blue-300"
-                      : "bg-white border-slate-200"
-                  )}
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span
-                        className={cn(
-                          "text-sm font-bold truncate",
-                          !includedInDuty ? "text-slate-500 line-through" : "text-slate-900"
-                        )}
-                      >
-                        {s.full_name}
-                      </span>
-                      {lockedLine ? (
-                        <Badge variant="navy">
-                          <Lock className="h-3 w-3" aria-hidden="true" />
-                          {lockedLine} (Mặc định)
-                        </Badge>
-                      ) : periodLine ? (
-                        <Badge variant="default">
-                          {periodLine} • {periodType === "first_half" ? "Xuất" : "Nhập"}
-                        </Badge>
-                      ) : eligibility.eligible ? (
-                        <Badge variant="muted">Chưa gán xe • Vẫn trực</Badge>
-                      ) : null}
+              {rosterInfo.teamRoster
+                .filter((r) => {
+                  const q = attendanceSearch.trim().toLowerCase();
+                  return !q || r.staff.full_name.toLowerCase().includes(q);
+                })
+                .map(({ staff: s, eligibility, isAbsent, lockedLine, periodLine, includedInDuty }) => (
+                  <div
+                    key={s.id}
+                    className={cn(
+                      "rounded-2xl border p-3 flex items-center justify-between gap-2 transition-all",
+                      isAbsent
+                        ? "bg-red-50/70 border-red-200"
+                        : lockedLine
+                        ? "bg-blue-50/70 border-blue-300"
+                        : "bg-white border-slate-200"
+                    )}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={cn(
+                            "text-sm font-bold truncate",
+                            !includedInDuty ? "text-slate-500 line-through" : "text-slate-900"
+                          )}
+                        >
+                          {s.full_name}
+                        </span>
+                        {lockedLine ? (
+                          <Badge variant="navy">
+                            <Lock className="h-3 w-3" aria-hidden="true" />
+                            {lockedLine} (Mặc định)
+                          </Badge>
+                        ) : periodLine ? (
+                          <Badge variant="default">
+                            {periodLine} • {periodType === "first_half" ? "Xuất" : "Nhập"}
+                          </Badge>
+                        ) : includedInDuty ? (
+                          <Badge variant="muted">Chưa gán xe • Vẫn trực</Badge>
+                        ) : null}
+                      </div>
+
+                      {!eligibility.eligible && isAbsent ? (
+                        <p className="text-[11px] font-bold text-amber-800">
+                          Gợi ý nghỉ ({eligibility.reason}) — bấm Trực nếu vẫn đi làm
+                        </p>
+                      ) : isAbsent ? (
+                        <p className="text-[11px] font-bold text-red-700">
+                          Đã chọn Nghỉ{s.default_line_code ? ` — mở khóa ${s.default_line_code}` : ""}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] font-semibold text-emerald-700">Đang chọn Trực</p>
+                      )}
                     </div>
 
-                    {!eligibility.eligible ? (
-                      <p className="text-[11px] font-bold text-amber-800">
-                        Tự động loại: {eligibility.reason}
-                        {s.default_line_code ? ` (mở khóa ${s.default_line_code})` : ""}
-                      </p>
-                    ) : isAbsent ? (
-                      <p className="text-[11px] font-bold text-red-700">
-                        Đã tích Nghỉ{s.default_line_code ? ` — đã mở khóa ${s.default_line_code}` : ""}
-                      </p>
-                    ) : (
-                      <p className="text-[11px] font-semibold text-emerald-700">Có mặt trực ca</p>
-                    )}
+                    <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setStaffDutyStatus(s.id, true)}
+                        className={cn(
+                          "min-h-9 rounded-lg px-2.5 text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer",
+                          includedInDuty
+                            ? "bg-emerald-600 text-white shadow-2xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        )}
+                      >
+                        <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                        Trực
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStaffDutyStatus(s.id, false)}
+                        className={cn(
+                          "min-h-9 rounded-lg px-2.5 text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer",
+                          isAbsent
+                            ? "bg-red-600 text-white shadow-2xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        )}
+                      >
+                        <UserX className="h-3.5 w-3.5" aria-hidden="true" />
+                        Nghỉ
+                      </button>
+                    </div>
                   </div>
-
-                  {eligibility.eligible ? (
-                    <button
-                      type="button"
-                      onClick={() => toggleAbsent(s.id)}
-                      className={cn(
-                        "min-h-10 shrink-0 rounded-xl px-3 text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer",
-                        isAbsent
-                          ? "bg-red-600 text-white border-red-600 hover:bg-red-700"
-                          : "bg-slate-50 text-slate-700 border-slate-300 hover:bg-red-50 hover:text-red-700 hover:border-red-300"
-                      )}
-                    >
-                      {isAbsent ? (
-                        <>
-                          <UserX className="h-3.5 w-3.5" aria-hidden="true" />
-                          Nghỉ
-                        </>
-                      ) : (
-                        <>
-                          <UserCheck className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                          Trực
-                        </>
-                      )}
-                    </button>
-                  ) : (
-                    <Badge variant="muted">Tự loại</Badge>
-                  )}
-                </div>
-              ))}
+                ))}
             </CardContent>
           </Card>
 

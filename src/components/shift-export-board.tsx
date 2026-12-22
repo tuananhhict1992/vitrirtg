@@ -240,7 +240,7 @@ export const ShiftExportBoard = forwardRef<HTMLDivElement, ShiftExportBoardProps
                           color: highlighted ? "#FFFFFF" : "#1D4ED8",
                         }}
                       >
-                        Chập {left.line_code} – {right.line_code}
+                        Phương tiện chạy 2 line
                       </span>
                       {isTransferred && (
                         <span
@@ -404,7 +404,7 @@ export const ShiftExportBoard = forwardRef<HTMLDivElement, ShiftExportBoardProps
                             color: highlighted ? "rgba(255,255,255,0.85)" : "#1D5BD6",
                           }}
                         >
-                          Chập {first.line_code} – {second.line_code}
+                          Phương tiện chạy 2 line
                         </div>
                       </div>
 
