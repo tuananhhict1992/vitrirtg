@@ -404,7 +404,7 @@ export const ShiftExportBoard = forwardRef<HTMLDivElement, ShiftExportBoardProps
                             color: highlighted ? "rgba(255,255,255,0.85)" : "#1D5BD6",
                           }}
                         >
-                          Phương tiện chạy 2 line
+                          Trực 2 line
                         </div>
                       </div>
 

@@ -791,7 +791,7 @@ function ShiftWizardContent() {
                 )}
               >
                 <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                Phương tiện chạy 2 line
+                Trực 2 line
               </span>
             </div>
           </div>
