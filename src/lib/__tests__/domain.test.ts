@@ -20,7 +20,8 @@ import {
   swapAssignmentStaff,
   validateAssignments,
 } from "../domain";
-import { SEED_LINE_VEHICLES, SEED_PERIOD_PRESETS, SEED_STAFF } from "../seed-data";
+import { SEED_ACCOUNTS, SEED_LINE_VEHICLES, SEED_PERIOD_PRESETS, SEED_STAFF } from "../seed-data";
+import { hashAccountPassword } from "../auth-crypto";
 import { extractPlainTextFromNote, sanitizeShiftNoteHtml } from "../note-format";
 import type { MonthlyProductivity } from "@/types/rtg";
 
@@ -516,5 +517,56 @@ describe("6. Chập cặp 2 line cho 1 nhân viên (10 cặp dọc + 12 cặp ng
       a.line_code === "A04" ? { ...a, staff_id: a02Staff.staff_id, staff_name: a02Staff.staff_name } : a
     );
     assert.equal(validateAssignments(invalidThree).valid, false);
+  });
+});
+
+describe("7. Nhân sự chưa gán phương tiện mặc định & Băm mật khẩu tài khoản", () => {
+  it("Nhân sự chưa được gán Line mặc định vẫn tham gia trực nếu không tích Nghỉ, và bị loại khi tích Nghỉ", () => {
+    const firstPreset = SEED_PERIOD_PRESETS.find((p) => p.team_code === "CA_1" && p.period_type === "first_half")!;
+    // c1-25 (Bùi Minh Chiến) không nằm trong 24 vị trí mặc định của first_half (chưa gán phương tiện mặc định)
+    const unassignedStaff = SEED_STAFF.find((s) => s.id === "c1-25")!;
+    assert.equal(firstPreset.line_assignments?.[unassignedStaff.id], undefined);
+
+    const rosterActive = getActiveDutyRoster({
+      allStaff: SEED_STAFF,
+      presetStaffIds: firstPreset.staff_ids,
+      presetLineAssignments: firstPreset.line_assignments,
+      teamCode: "CA_1",
+      shiftDate: "2026-12-07",
+      shiftType: "day",
+      absentStaffIds: new Set(),
+      transferredStaffIds: new Set(),
+    });
+    assert.equal(
+      rosterActive.dutyStaff.some((d) => d.staff.id === unassignedStaff.id),
+      true,
+      "Nhân sự chưa gán xe mặc định vẫn phải có mặt trong quân số trực khi chưa tích Nghỉ"
+    );
+
+    // Nếu tích Nghỉ -> không còn trong quân số trực
+    const rosterAbsent = getActiveDutyRoster({
+      allStaff: SEED_STAFF,
+      presetStaffIds: firstPreset.staff_ids,
+      presetLineAssignments: firstPreset.line_assignments,
+      teamCode: "CA_1",
+      shiftDate: "2026-12-07",
+      shiftType: "day",
+      absentStaffIds: new Set([unassignedStaff.id]),
+      transferredStaffIds: new Set(),
+    });
+    assert.equal(
+      rosterAbsent.dutyStaff.some((d) => d.staff.id === unassignedStaff.id),
+      false
+    );
+  });
+
+  it("Xác thực hash mật khẩu Admin & Người dùng mặc định nhất quán", () => {
+    const adminAcc = SEED_ACCOUNTS.find((a) => a.username === "admin")!;
+    const ca1Acc = SEED_ACCOUNTS.find((a) => a.username === "ca1")!;
+    assert.equal(adminAcc.role, "admin");
+    assert.equal(ca1Acc.role, "user");
+    assert.equal(adminAcc.password_hash, hashAccountPassword("ADMIN", "admin123"));
+    assert.notEqual(adminAcc.password_hash, hashAccountPassword("admin", "wrongpass"));
+    assert.equal(ca1Acc.password_hash, hashAccountPassword("ca1", "123456"));
   });
 });

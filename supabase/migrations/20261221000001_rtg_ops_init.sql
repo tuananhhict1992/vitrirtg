@@ -93,6 +93,23 @@ CREATE TABLE IF NOT EXISTS public.rtg_ops_settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- ----------------------------------------------------------------------------
+-- 5c. Tài khoản đăng nhập ứng dụng & phân quyền (admin / user)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.rtg_ops_accounts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  username TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+  default_team TEXT NOT NULL DEFAULT 'CA_1' CHECK (default_team IN ('CA_1', 'CA_2', 'CA_3')),
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_rtg_ops_accounts_username ON public.rtg_ops_accounts(LOWER(username));
+
 CREATE INDEX IF NOT EXISTS idx_rtg_ops_shift_assignments_shift ON public.rtg_ops_shift_assignments(shift_id);
 CREATE INDEX IF NOT EXISTS idx_rtg_ops_shift_assignments_staff ON public.rtg_ops_shift_assignments(staff_id);
 
@@ -144,6 +161,7 @@ ALTER TABLE public.rtg_ops_line_vehicles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.rtg_ops_shifts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.rtg_ops_shift_assignments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.rtg_ops_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.rtg_ops_accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.rtg_ops_productivity_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.rtg_ops_monthly_productivity ENABLE ROW LEVEL SECURITY;
 
@@ -158,6 +176,7 @@ BEGIN
     'rtg_ops_shifts',
     'rtg_ops_shift_assignments',
     'rtg_ops_settings',
+    'rtg_ops_accounts',
     'rtg_ops_productivity_batches',
     'rtg_ops_monthly_productivity'
   ]

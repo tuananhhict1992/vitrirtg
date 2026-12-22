@@ -1,10 +1,55 @@
+import { hashAccountPassword } from "@/lib/auth-crypto";
 import type {
+  AppAccount,
   LineVehicle,
   MonthlyProductivity,
   PeriodPreset,
   ShiftRecord,
   StaffMember,
 } from "@/types/rtg";
+
+export const SEED_ACCOUNTS: AppAccount[] = [
+  {
+    id: "acc-admin-01",
+    username: "admin",
+    password_hash: hashAccountPassword("admin", "admin123"),
+    display_name: "Quản trị viên Tổ RTG",
+    role: "admin",
+    default_team: "CA_1",
+    is_active: true,
+    created_at: "2026-12-01T00:00:00.000Z",
+  },
+  {
+    id: "acc-ca1-01",
+    username: "ca1",
+    password_hash: hashAccountPassword("ca1", "123456"),
+    display_name: "Điều độ viên Ca 1",
+    role: "user",
+    default_team: "CA_1",
+    is_active: true,
+    created_at: "2026-12-01T00:00:00.000Z",
+  },
+  {
+    id: "acc-ca2-01",
+    username: "ca2",
+    password_hash: hashAccountPassword("ca2", "123456"),
+    display_name: "Điều độ viên Ca 2",
+    role: "user",
+    default_team: "CA_2",
+    is_active: true,
+    created_at: "2026-12-01T00:00:00.000Z",
+  },
+  {
+    id: "acc-ca3-01",
+    username: "ca3",
+    password_hash: hashAccountPassword("ca3", "123456"),
+    display_name: "Điều độ viên Ca 3",
+    role: "user",
+    default_team: "CA_3",
+    is_active: true,
+    created_at: "2026-12-01T00:00:00.000Z",
+  },
+];
 
 export const SEED_LINE_VEHICLES: LineVehicle[] = [
   { line_code: "A01", vehicle_code: "G14", is_highlighted: false, vehicle_status: "active" },

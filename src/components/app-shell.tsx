@@ -5,20 +5,23 @@ import { AppLink as Link, useAppPathname as usePathname } from "@/lib/router";
 import {
   BarChart3,
   CalendarCheck2,
+  Eye,
+  EyeOff,
   History,
   Home,
+  KeyRound,
   LogIn,
   LogOut,
   Settings,
+  Shield,
   ShieldCheck,
-  Sparkles,
+  User,
 } from "lucide-react";
 import { useRtgStore } from "@/context/rtg-store";
-import { TEAM_CODES, TEAM_LABELS } from "@/lib/domain";
+import { TEAM_LABELS } from "@/lib/domain";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import type { TeamCode } from "@/types/rtg";
 
 const NAV_ITEMS = [
   { href: "/", label: "Trang chủ", mobileLabel: "Trang chủ", icon: Home },
@@ -37,137 +40,166 @@ const BREADCRUMB_MAP: Record<string, string> = {
 };
 
 function LoginScreen() {
-  const { supabaseEnabled, signInWithSupabase, signInDemo, defaultTeam } = useRtgStore();
-  const [email, setEmail] = useState("");
+  const { supabaseEnabled, signInWithAccount, signInWithSupabase } = useRtgStore();
+  const [authMode, setAuthMode] = useState<"account" | "supabase">("account");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [selectedTeam, setSelectedTeam] = useState<TeamCode>(defaultTeam);
-  const [operatorName, setOperatorName] = useState("Điều độ viên RTG");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  async function handleSupabaseSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
-    const res = await signInWithSupabase(email.trim(), password);
+    const res =
+      authMode === "supabase"
+        ? await signInWithSupabase(username.trim(), password)
+        : await signInWithAccount(username.trim(), password);
     setSubmitting(false);
     if (res.error) setError(res.error);
   }
 
   return (
     <div className="min-h-dvh bg-gradient-to-br from-[#081738] via-[#0F295C] to-[#1A4B9C] flex items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-3xl bg-white p-6 sm:p-8 shadow-2xl border border-white/20">
-        <div className="flex items-center gap-3 mb-5">
-          <div className="h-12 w-12 rounded-2xl bg-[#0F295C] flex items-center justify-center text-white shadow-md">
+      <div className="w-full max-w-md rounded-3xl bg-white p-6 sm:p-8 shadow-2xl border border-white/20 space-y-5">
+        <div className="flex items-center gap-3">
+          <div className="h-12 w-12 rounded-2xl bg-[#0F295C] flex items-center justify-center text-white shadow-md shrink-0">
             <ShieldCheck className="h-7 w-7" aria-hidden="true" />
           </div>
           <div>
             <h1 className="text-xl font-extrabold text-[#0F295C] tracking-tight">QUẢN LÝ TỔ RTG</h1>
-            <p className="text-xs font-medium text-slate-500">Cắt Ca Phương Tiện & Thống Kê Sản Lượng</p>
+            <p className="text-xs font-medium text-slate-500">Đăng nhập hệ thống điều hành ca trực</p>
           </div>
         </div>
 
-        {supabaseEnabled ? (
-          <form onSubmit={handleSupabaseSubmit} className="space-y-4">
-            <div>
-              <label htmlFor="login-email" className="block text-xs font-bold uppercase tracking-wide text-slate-600 mb-1.5">
-                Email tài khoản Supabase
-              </label>
-              <input
-                id="login-email"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="dieudo.ca1@cang.vn"
-                className="w-full min-h-11 rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              />
-            </div>
-            <div>
-              <label htmlFor="login-password" className="block text-xs font-bold uppercase tracking-wide text-slate-600 mb-1.5">
-                Mật khẩu
-              </label>
-              <input
-                id="login-password"
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full min-h-11 rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              />
-            </div>
-
-            {error && (
-              <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700">
-                {error}
-              </div>
-            )}
-
-            <Button type="submit" variant="navy" size="lg" className="w-full" disabled={submitting}>
-              <LogIn className="h-4 w-4" aria-hidden="true" />
-              {submitting ? "Đang đăng nhập..." : "Đăng nhập hệ thống"}
-            </Button>
-          </form>
-        ) : (
-          <div className="rounded-2xl bg-blue-50 border border-blue-200 p-3.5 text-xs text-blue-900 mb-5">
-            <p className="font-bold flex items-center gap-1.5">
-              <Sparkles className="h-4 w-4 text-blue-600 shrink-0" aria-hidden="true" />
-              Chế độ vận hành thử nội bộ (Local Demo)
-            </p>
-            <p className="mt-1 text-blue-800/90 leading-relaxed">
-              Chưa phát hiện biến môi trường Supabase trong <code className="font-mono font-semibold">.env.local</code>. Bạn có thể vào ngay với dữ liệu mẫu 3 Ca, 24 xe <code className="font-mono font-semibold">G01–G24</code> và quy tắc <span className="font-semibold">Lê Ngọc Cường (B12)</span>.
-            </p>
+        {supabaseEnabled && (
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode("account");
+                setError(null);
+              }}
+              className={cn(
+                "min-h-9 rounded-lg text-xs font-bold transition-colors cursor-pointer",
+                authMode === "account" ? "bg-[#0F295C] text-white" : "text-slate-600"
+              )}
+            >
+              Tài khoản nội bộ
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode("supabase");
+                setError(null);
+              }}
+              className={cn(
+                "min-h-9 rounded-lg text-xs font-bold transition-colors cursor-pointer",
+                authMode === "supabase" ? "bg-[#0F295C] text-white" : "text-slate-600"
+              )}
+            >
+              Email Supabase
+            </button>
           </div>
         )}
 
-        <div className={cn("space-y-4", supabaseEnabled && "mt-6 pt-5 border-t border-slate-200")}>
+        <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <span className="block text-xs font-bold uppercase tracking-wide text-slate-600 mb-1.5">
-              Chọn Ca mặc định của tài khoản
-            </span>
-            <div className="grid grid-cols-3 gap-2">
-              {TEAM_CODES.map((code) => (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => setSelectedTeam(code)}
-                  className={cn(
-                    "min-h-11 rounded-xl border text-sm font-bold transition-all cursor-pointer",
-                    selectedTeam === code
-                      ? "bg-[#0F295C] text-white border-[#0F295C] shadow-sm"
-                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                  )}
-                >
-                  {TEAM_LABELS[code]}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="demo-name" className="block text-xs font-bold uppercase tracking-wide text-slate-600 mb-1.5">
-              Tên người điều hành
+            <label
+              htmlFor="login-username"
+              className="block text-xs font-bold uppercase tracking-wide text-slate-600 mb-1.5"
+            >
+              {authMode === "supabase" ? "Email Supabase" : "Tên đăng nhập"}
             </label>
             <input
-              id="demo-name"
-              type="text"
-              value={operatorName}
-              onChange={(e) => setOperatorName(e.target.value)}
-              className="w-full min-h-11 rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              id="login-username"
+              type={authMode === "supabase" ? "email" : "text"}
+              autoComplete="username"
+              required
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder={authMode === "supabase" ? "dieudo@cang.vn" : "VD: admin, ca1, ca2, ca3..."}
+              className="w-full min-h-11 rounded-xl border border-slate-300 px-3.5 text-sm font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             />
           </div>
 
-          <Button
-            type="button"
-            variant={supabaseEnabled ? "outline" : "default"}
-            size="lg"
-            className="w-full"
-            onClick={() => signInDemo(selectedTeam, operatorName.trim() || "Điều độ viên RTG")}
-          >
-            Vào ứng dụng ({TEAM_LABELS[selectedTeam]})
+          <div>
+            <label
+              htmlFor="login-password"
+              className="block text-xs font-bold uppercase tracking-wide text-slate-600 mb-1.5"
+            >
+              Mật khẩu
+            </label>
+            <div className="relative">
+              <input
+                id="login-password"
+                type={showPassword ? "text" : "password"}
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Nhập mật khẩu..."
+                className="w-full min-h-11 rounded-xl border border-slate-300 pl-3.5 pr-11 text-sm font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
+                className="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+          </div>
+
+          {error && (
+            <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-semibold text-red-700">
+              {error}
+            </div>
+          )}
+
+          <Button type="submit" variant="navy" size="lg" className="w-full" disabled={submitting}>
+            <LogIn className="h-4 w-4" aria-hidden="true" />
+            {submitting ? "Đang xác thực..." : "Đăng nhập"}
           </Button>
-        </div>
+        </form>
+
+        {/* Helpful quick-fill credentials for first-time setup */}
+        {authMode === "account" && (
+          <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+              <KeyRound className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+              Tài khoản mặc định (Admin có thể đổi mật khẩu / tạo & xóa nick trong Cài đặt):
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setUsername("admin");
+                  setPassword("admin123");
+                  setError(null);
+                }}
+                className="rounded-xl border border-blue-200 bg-white px-3 py-2 text-left hover:bg-blue-50 transition-colors cursor-pointer"
+              >
+                <div className="text-xs font-extrabold text-[#0F295C]">Admin</div>
+                <div className="text-[11px] font-mono text-slate-600">admin / admin123</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUsername("ca1");
+                  setPassword("123456");
+                  setError(null);
+                }}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-left hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                <div className="text-xs font-extrabold text-slate-800">Người dùng (Ca 1)</div>
+                <div className="text-[11px] font-mono text-slate-600">ca1 / 123456</div>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -175,7 +207,7 @@ function LoginScreen() {
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { ready, session, defaultTeam, signOut, syncNotice } = useRtgStore();
+  const { ready, session, isAdmin, defaultTeam, signOut, syncNotice } = useRtgStore();
 
   if (!ready) {
     return (
@@ -234,15 +266,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </nav>
 
         <div className="p-4 border-t border-white/10 space-y-3">
-          <div className="rounded-xl bg-white/10 px-3.5 py-2.5">
+          <div className="rounded-xl bg-white/10 px-3.5 py-2.5 space-y-1">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-white truncate">{session.display_name}</span>
-              <span className="rounded-md bg-blue-500/30 px-2 py-0.5 text-[10px] font-bold text-blue-100">
-                {TEAM_LABELS[defaultTeam]}
+              <span
+                className={cn(
+                  "rounded-md px-2 py-0.5 text-[10px] font-extrabold inline-flex items-center gap-1 shrink-0",
+                  isAdmin ? "bg-amber-400 text-slate-950" : "bg-blue-500/40 text-blue-100"
+                )}
+              >
+                {isAdmin ? <Shield className="h-3 w-3" /> : <User className="h-3 w-3" />}
+                {isAdmin ? "Admin" : "User"}
               </span>
             </div>
-            <p className="text-[11px] text-blue-200/75 mt-0.5 truncate">
-              {session.mode === "supabase" ? "Kết nối Supabase Live" : "Chế độ Demo cục bộ"}
+            <p className="text-[11px] text-blue-200/80 truncate">
+              @{session.username} • {TEAM_LABELS[defaultTeam]}
             </p>
           </div>
           <button
@@ -258,15 +296,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-64">
-        {/* Desktop Top Breadcrumb Bar */}
         <header className="hidden lg:flex items-center justify-between bg-white border-b border-slate-200 px-6 py-3.5 sticky top-0 z-20">
           <div className="flex items-center gap-2 text-sm">
             <span className="text-slate-400 font-medium">Hệ thống RTG</span>
             <span className="text-slate-300">/</span>
             <span className="font-bold text-[#0F295C]">{pageTitle}</span>
           </div>
-          <div className="flex items-center gap-3">
-            {session.mode === "demo" && <Badge variant="warning">Dữ liệu Demo</Badge>}
+          <div className="flex items-center gap-2.5">
+            <Badge variant={isAdmin ? "warning" : "default"}>
+              {isAdmin ? "Quản trị viên (Admin)" : "Người dùng"}
+            </Badge>
             <Badge variant="navy">{TEAM_LABELS[defaultTeam]}</Badge>
             <span className="text-sm font-semibold text-slate-700">{session.display_name}</span>
           </div>

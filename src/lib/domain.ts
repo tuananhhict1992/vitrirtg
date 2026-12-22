@@ -418,17 +418,19 @@ export function getActiveDutyRoster(params: {
   } = params;
   const activeTeamStaff = allStaff.filter((s) => s.team_code === teamCode && s.is_active);
   const presetSet = new Set(presetStaffIds);
-  const assignedIds = new Set(Object.keys(presetLineAssignments));
 
-  // Order staff who have a configured period line or are in the preset first; always surface special default-line staff
-  const hasExplicitPreset = presetSet.size > 0 || assignedIds.size > 0;
-  const baseTeamList = hasExplicitPreset
-    ? [
-        ...activeTeamStaff.filter(
-          (s) => assignedIds.has(s.id) || presetSet.has(s.id) || Boolean(s.default_line_code)
-        ),
-      ]
-    : activeTeamStaff;
+  // Include ALL active staff of this team (even those without a default Line/vehicle assigned!)
+  // so unassigned/reserve staff still join duty unless explicitly marked "Nghỉ" or ineligible.
+  // Order: staff with fixed/configured Line first (sorted by Line A01..B12), then unassigned staff alphabetically.
+  const lineOrderIndex = new Map(ALL_LINE_CODES.map((code, idx) => [code, idx]));
+  const baseTeamList = [...activeTeamStaff].sort((a, b) => {
+    const lineA = a.default_line_code ?? presetLineAssignments[a.id] ?? null;
+    const lineB = b.default_line_code ?? presetLineAssignments[b.id] ?? null;
+    const rankA = lineA !== null ? (lineOrderIndex.get(lineA) ?? 99) : presetSet.has(a.id) ? 100 : 200;
+    const rankB = lineB !== null ? (lineOrderIndex.get(lineB) ?? 99) : presetSet.has(b.id) ? 100 : 200;
+    if (rankA !== rankB) return rankA - rankB;
+    return a.full_name.localeCompare(b.full_name, "vi");
+  });
 
   const teamRoster = baseTeamList.map((staff) => {
     const eligibility = checkStaffShiftEligibility(staff, shiftDate, shiftType);
@@ -664,7 +666,10 @@ export function generateFairAssignments(params: {
     return lv.vehicle_status !== "maintenance" && !slot.staff_id;
   });
 
-  const remainingStaff = dutyStaff.filter((item) => !usedStaffIds.has(item.staff.id));
+  const remainingStaff = dutyStaff
+    .filter((item) => !usedStaffIds.has(item.staff.id))
+    // Prioritize explicitly added transferred/reinforced staff (Ca 2 / Ca 3) ahead of surplus reserve staff
+    .sort((a, b) => Number(b.isTransferred) - Number(a.isTransferred));
 
   // Deterministic rotation mixed with seedOffset so pressing "Gợi ý tự động" again offers fresh fair permutations
   const rotatedStaff = [...remainingStaff];

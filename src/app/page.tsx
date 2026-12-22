@@ -19,7 +19,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 
 export default function HomePage() {
-  const { session, defaultTeam, staff, lineVehicles, shifts, signOut } = useRtgStore();
+  const { session, isAdmin, defaultTeam, staff, lineVehicles, shifts, signOut } = useRtgStore();
   const todayIso = formatDateISO(new Date());
   const activeVehicles = lineVehicles.filter((v) => v.vehicle_status === "active").length;
   const activeStaffCount = staff.filter((s) => s.is_active).length;
@@ -62,7 +62,12 @@ export default function HomePage() {
           {/* Floating Operator Greeting Pill */}
           <div className="rounded-2xl bg-white text-slate-900 px-4 py-3 shadow-md flex items-center justify-between gap-4 sm:min-w-64">
             <div>
-              <div className="text-xs font-medium text-slate-500">Xin chào,</div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-medium text-slate-500">Xin chào,</span>
+                <Badge variant={isAdmin ? "warning" : "default"}>
+                  {isAdmin ? "Admin" : "Người dùng"}
+                </Badge>
+              </div>
               <div className="text-sm sm:text-base font-extrabold text-[#0F295C]">
                 {session?.display_name ?? "Điều độ viên"}
               </div>

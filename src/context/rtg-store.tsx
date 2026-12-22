@@ -2,8 +2,10 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { applyProductivityMerge, QUICK_SHIFT_NOTES } from "@/lib/domain";
+import { hashAccountPassword, normalizeUsername } from "@/lib/auth-crypto";
 import {
   buildSeedProductivity,
+  SEED_ACCOUNTS,
   SEED_LINE_VEHICLES,
   SEED_PERIOD_PRESETS,
   SEED_SHIFTS,
@@ -11,6 +13,7 @@ import {
 } from "@/lib/seed-data";
 import { getSupabaseBrowserClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import type {
+  AppAccount,
   LineVehicle,
   MonthlyProductivity,
   OcrExtractedRow,
@@ -22,6 +25,7 @@ import type {
   ShiftRecord,
   StaffMember,
   TeamCode,
+  UserRole,
   UserSession,
 } from "@/types/rtg";
 
@@ -32,6 +36,7 @@ const STORAGE_KEYS = {
 };
 
 interface DemoDbShape {
+  accounts: AppAccount[];
   staff: StaffMember[];
   periodPresets: PeriodPreset[];
   lineVehicles: LineVehicle[];
@@ -48,6 +53,7 @@ const DEFAULT_SHIFT_NOTE_SETTINGS: ShiftNoteSettings = {
 
 function createInitialDemoDb(): DemoDbShape {
   return {
+    accounts: SEED_ACCOUNTS,
     staff: SEED_STAFF,
     periodPresets: SEED_PERIOD_PRESETS,
     lineVehicles: SEED_LINE_VEHICLES,
@@ -76,7 +82,11 @@ function loadDemoDb(): DemoDbShape {
       };
     });
 
+    const parsedAccounts =
+      Array.isArray(parsed.accounts) && parsed.accounts.length > 0 ? parsed.accounts : SEED_ACCOUNTS;
+
     return {
+      accounts: parsedAccounts,
       staff: parsed.staff?.length ? parsed.staff : SEED_STAFF,
       periodPresets: hydratedPresets,
       lineVehicles: parsed.lineVehicles?.length ? parsed.lineVehicles : SEED_LINE_VEHICLES,
@@ -130,6 +140,8 @@ interface RtgStoreValue {
   ready: boolean;
   supabaseEnabled: boolean;
   session: UserSession | null;
+  isAdmin: boolean;
+  accounts: AppAccount[];
   defaultTeam: TeamCode;
   staff: StaffMember[];
   periodPresets: PeriodPreset[];
@@ -140,10 +152,30 @@ interface RtgStoreValue {
   shiftNoteSettings: ShiftNoteSettings;
   syncNotice: string | null;
 
+  signInWithAccount: (username: string, password: string) => Promise<{ error?: string }>;
   signInWithSupabase: (email: string, password: string) => Promise<{ error?: string }>;
-  signInDemo: (team: TeamCode, displayName?: string) => void;
   signOut: () => Promise<void>;
   setDefaultTeam: (team: TeamCode) => void;
+
+  // Admin account management
+  createAccount: (input: {
+    username: string;
+    password: string;
+    display_name: string;
+    role: UserRole;
+    default_team: TeamCode;
+  }) => Promise<{ account?: AppAccount; error?: string }>;
+  updateAccount: (
+    id: string,
+    patch: {
+      display_name?: string;
+      role?: UserRole;
+      default_team?: TeamCode;
+      is_active?: boolean;
+      new_password?: string;
+    }
+  ) => Promise<{ error?: string }>;
+  deleteAccount: (id: string) => Promise<{ error?: string }>;
 
   // Staff actions
   addStaff: (input: Omit<StaffMember, "id">) => Promise<StaffMember>;
@@ -210,7 +242,7 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
     const supabase = getSupabaseBrowserClient();
     if (!supabase) return false;
     try {
-      const [staffRes, presetRes, vehicleRes, shiftRes, prodRes, batchRes, settingsRes] = await Promise.all([
+      const [staffRes, presetRes, vehicleRes, shiftRes, prodRes, batchRes, settingsRes, accountsRes] = await Promise.all([
         supabase.from("rtg_ops_staff").select("*").order("full_name", { ascending: true }),
         supabase.from("rtg_ops_period_presets").select("*"),
         supabase.from("rtg_ops_line_vehicles").select("*").order("line_code", { ascending: true }),
@@ -218,6 +250,7 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
         supabase.from("rtg_ops_monthly_productivity").select("*"),
         supabase.from("rtg_ops_productivity_batches").select("*").order("created_at", { ascending: false }).limit(30),
         supabase.from("rtg_ops_settings").select("*").eq("key", "shift_notes").maybeSingle(),
+        supabase.from("rtg_ops_accounts").select("*").order("created_at", { ascending: true }),
       ]);
 
       if (staffRes.error || vehicleRes.error) {
@@ -236,7 +269,10 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
           }
         : DEFAULT_SHIFT_NOTE_SETTINGS;
 
+      const remoteAccounts = (accountsRes.data as AppAccount[] | null) ?? [];
+
       setDb({
+        accounts: remoteAccounts.length > 0 ? remoteAccounts : SEED_ACCOUNTS,
         staff: (staffRes.data as StaffMember[]) ?? [],
         periodPresets: (presetRes.data as PeriodPreset[]) ?? [],
         lineVehicles: (vehicleRes.data as LineVehicle[])?.length
@@ -271,10 +307,13 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
         const { data } = await supabase.auth.getUser();
         if (active && data.user) {
           const teamMeta = (data.user.user_metadata?.team_code as TeamCode | undefined) || savedTeam;
+          const roleMeta = (data.user.user_metadata?.role as UserRole | undefined) || "admin";
           setSession({
             id: data.user.id,
+            username: (data.user.user_metadata?.username as string | undefined) || data.user.email || "admin",
             email: data.user.email ?? "operator@rtg.local",
             display_name: (data.user.user_metadata?.full_name as string | undefined) || data.user.email || "Điều độ viên",
+            role: roleMeta,
             default_team: teamMeta,
             mode: "supabase",
           });
@@ -288,19 +327,35 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // Check saved demo session
+      const localDb = loadDemoDb();
+      if (active) setDb(localDb);
+
+      // Check saved app-account session (only restore if role + account still exist & active)
       const rawSession = window.localStorage.getItem(STORAGE_KEYS.SESSION);
       if (rawSession && active) {
         try {
-          const parsed = JSON.parse(rawSession) as UserSession;
-          setSession(parsed);
-          setDefaultTeamState(parsed.default_team || savedTeam);
-          setDb(loadDemoDb());
+          const parsed = JSON.parse(rawSession) as Partial<UserSession>;
+          const matchedAccount = localDb.accounts.find(
+            (a) => a.id === parsed.id && a.is_active
+          );
+          if (matchedAccount && (parsed.role === "admin" || parsed.role === "user")) {
+            const refreshedSession: UserSession = {
+              id: matchedAccount.id,
+              username: matchedAccount.username,
+              email: `${matchedAccount.username}@to-rtg.local`,
+              display_name: matchedAccount.display_name,
+              role: matchedAccount.role,
+              default_team: parsed.default_team || matchedAccount.default_team,
+              mode: parsed.mode === "supabase" ? "supabase" : "demo",
+            };
+            setSession(refreshedSession);
+            setDefaultTeamState(refreshedSession.default_team);
+          } else {
+            window.localStorage.removeItem(STORAGE_KEYS.SESSION);
+          }
         } catch {
           window.localStorage.removeItem(STORAGE_KEYS.SESSION);
         }
-      } else if (active) {
-        setDb(loadDemoDb());
       }
       if (active) setReady(true);
     }
@@ -326,21 +381,73 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const signInWithAccount = useCallback(
+    async (username: string, password: string): Promise<{ error?: string }> => {
+      const cleanUser = normalizeUsername(username);
+      if (!cleanUser || !password) {
+        return { error: "Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu." };
+      }
+
+      const candidateHash = hashAccountPassword(cleanUser, password);
+      const localDb = loadDemoDb();
+      let accountsPool = db.accounts.length > 0 ? db.accounts : localDb.accounts;
+
+      // Also check Supabase rtg_ops_accounts if configured
+      const supabase = getSupabaseBrowserClient();
+      if (supabase) {
+        const { data, error } = await supabase.from("rtg_ops_accounts").select("*");
+        if (!error && Array.isArray(data) && data.length > 0) {
+          accountsPool = data as AppAccount[];
+        }
+      }
+
+      const matched = accountsPool.find((a) => normalizeUsername(a.username) === cleanUser);
+      if (!matched || matched.password_hash !== candidateHash) {
+        return { error: "Sai tên đăng nhập hoặc mật khẩu. Vui lòng kiểm tra lại." };
+      }
+      if (!matched.is_active) {
+        return { error: "Tài khoản này đã bị khóa. Vui lòng liên hệ Admin." };
+      }
+
+      const nextSession: UserSession = {
+        id: matched.id,
+        username: matched.username,
+        email: `${matched.username}@to-rtg.local`,
+        display_name: matched.display_name,
+        role: matched.role,
+        default_team: matched.default_team,
+        mode: "demo",
+      };
+
+      setSession(nextSession);
+      setDefaultTeamState(matched.default_team);
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(nextSession));
+        window.localStorage.setItem(STORAGE_KEYS.DEFAULT_TEAM, matched.default_team);
+      }
+      return {};
+    },
+    [db.accounts]
+  );
+
   const signInWithSupabase = useCallback(
     async (email: string, password: string): Promise<{ error?: string }> => {
       const supabase = getSupabaseBrowserClient();
       if (!supabase) {
-        return { error: "Chưa cấu hình biến môi trường Supabase (.env.local). Vui lòng dùng Chế độ Demo nội bộ." };
+        return { error: "Chưa cấu hình biến môi trường Supabase (.env.local)." };
       }
       const { data, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error || !data.user) {
         return { error: error?.message || "Đăng nhập thất bại. Kiểm tra lại email và mật khẩu." };
       }
       const teamMeta = (data.user.user_metadata?.team_code as TeamCode | undefined) || defaultTeam;
+      const roleMeta = (data.user.user_metadata?.role as UserRole | undefined) || "admin";
       setSession({
         id: data.user.id,
+        username: (data.user.user_metadata?.username as string | undefined) || email.split("@")[0],
         email: data.user.email ?? email,
         display_name: (data.user.user_metadata?.full_name as string | undefined) || email.split("@")[0],
+        role: roleMeta,
         default_team: teamMeta,
         mode: "supabase",
       });
@@ -352,23 +459,6 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
     [defaultTeam, loadFromSupabase]
   );
 
-  const signInDemo = useCallback((team: TeamCode, displayName = "Điều độ viên RTG") => {
-    const demoUser: UserSession = {
-      id: "demo-operator-1",
-      email: "dieudo@to-rtg.local",
-      display_name: displayName,
-      default_team: team,
-      mode: "demo",
-    };
-    setSession(demoUser);
-    setDefaultTeamState(team);
-    setDb(loadDemoDb());
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(demoUser));
-      window.localStorage.setItem(STORAGE_KEYS.DEFAULT_TEAM, team);
-    }
-  }, []);
-
   const signOut = useCallback(async () => {
     const supabase = getSupabaseBrowserClient();
     if (supabase && session?.mode === "supabase") {
@@ -379,6 +469,186 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
     }
     setSession(null);
   }, [session?.mode]);
+
+  // =========================================================================
+  // ADMIN ACCOUNT MANAGEMENT (CREATE / UPDATE / DELETE NICKS)
+  // =========================================================================
+
+  const isAdmin = session?.role === "admin";
+
+  const createAccount = useCallback(
+    async (input: {
+      username: string;
+      password: string;
+      display_name: string;
+      role: UserRole;
+      default_team: TeamCode;
+    }): Promise<{ account?: AppAccount; error?: string }> => {
+      if (!isAdmin) {
+        return { error: "Chỉ tài khoản Admin mới có quyền tạo nick mới." };
+      }
+      const cleanUser = normalizeUsername(input.username);
+      if (!/^[a-z0-9._-]{2,32}$/.test(cleanUser)) {
+        return { error: "Tên đăng nhập từ 2–32 ký tự, chỉ gồm chữ thường không dấu, số, dấu chấm, gạch ngang/dưới." };
+      }
+      if (input.password.length < 4) {
+        return { error: "Mật khẩu cần tối thiểu 4 ký tự." };
+      }
+      if (db.accounts.some((a) => normalizeUsername(a.username) === cleanUser)) {
+        return { error: `Tên đăng nhập "${cleanUser}" đã tồn tại.` };
+      }
+
+      const now = new Date().toISOString();
+      const created: AppAccount = {
+        id: makeUuid(),
+        username: cleanUser,
+        password_hash: hashAccountPassword(cleanUser, input.password),
+        display_name: input.display_name.trim() || cleanUser,
+        role: input.role,
+        default_team: input.default_team,
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      };
+
+      if (session?.mode === "supabase") {
+        const supabase = getSupabaseBrowserClient();
+        if (supabase) {
+          const { error } = await supabase.from("rtg_ops_accounts").insert(created);
+          if (error) return { error: error.message };
+        }
+      }
+
+      setDbAndPersist((prev) => ({
+        ...prev,
+        accounts: [...prev.accounts, created],
+      }));
+
+      return { account: created };
+    },
+    [db.accounts, isAdmin, session?.mode, setDbAndPersist]
+  );
+
+  const updateAccount = useCallback(
+    async (
+      id: string,
+      patch: {
+        display_name?: string;
+        role?: UserRole;
+        default_team?: TeamCode;
+        is_active?: boolean;
+        new_password?: string;
+      }
+    ): Promise<{ error?: string }> => {
+      if (!isAdmin) {
+        return { error: "Chỉ tài khoản Admin mới có quyền sửa tài khoản." };
+      }
+      const target = db.accounts.find((a) => a.id === id);
+      if (!target) return { error: "Không tìm thấy tài khoản." };
+
+      const activeAdmins = db.accounts.filter((a) => a.role === "admin" && a.is_active);
+      const wouldRemoveLastAdmin =
+        target.role === "admin" &&
+        target.is_active &&
+        activeAdmins.length <= 1 &&
+        (patch.role === "user" || patch.is_active === false);
+      if (wouldRemoveLastAdmin) {
+        return { error: "Không thể hạ quyền hoặc khóa tài khoản Admin duy nhất còn lại." };
+      }
+
+      if (patch.new_password !== undefined && patch.new_password.length > 0 && patch.new_password.length < 4) {
+        return { error: "Mật khẩu mới cần tối thiểu 4 ký tự." };
+      }
+
+      const now = new Date().toISOString();
+      const updatedAccount: AppAccount = {
+        ...target,
+        display_name: patch.display_name !== undefined ? patch.display_name.trim() || target.display_name : target.display_name,
+        role: patch.role ?? target.role,
+        default_team: patch.default_team ?? target.default_team,
+        is_active: patch.is_active ?? target.is_active,
+        password_hash:
+          patch.new_password && patch.new_password.length >= 4
+            ? hashAccountPassword(target.username, patch.new_password)
+            : target.password_hash,
+        updated_at: now,
+      };
+
+      if (session?.mode === "supabase") {
+        const supabase = getSupabaseBrowserClient();
+        if (supabase) {
+          const { error } = await supabase
+            .from("rtg_ops_accounts")
+            .update({
+              display_name: updatedAccount.display_name,
+              role: updatedAccount.role,
+              default_team: updatedAccount.default_team,
+              is_active: updatedAccount.is_active,
+              password_hash: updatedAccount.password_hash,
+              updated_at: now,
+            })
+            .eq("id", id);
+          if (error) return { error: error.message };
+        }
+      }
+
+      setDbAndPersist((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((a) => (a.id === id ? updatedAccount : a)),
+      }));
+
+      // Sync active session if editing own account
+      if (session?.id === id) {
+        const nextSess: UserSession = {
+          ...session,
+          display_name: updatedAccount.display_name,
+          role: updatedAccount.role,
+          default_team: updatedAccount.default_team,
+        };
+        setSession(nextSess);
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(nextSess));
+        }
+      }
+
+      return {};
+    },
+    [db.accounts, isAdmin, session, setDbAndPersist]
+  );
+
+  const deleteAccount = useCallback(
+    async (id: string): Promise<{ error?: string }> => {
+      if (!isAdmin) {
+        return { error: "Chỉ tài khoản Admin mới có quyền xóa tài khoản." };
+      }
+      if (session?.id === id) {
+        return { error: "Không thể tự xóa tài khoản đang đăng nhập." };
+      }
+      const target = db.accounts.find((a) => a.id === id);
+      if (!target) return { error: "Không tìm thấy tài khoản." };
+
+      const remainingAdmins = db.accounts.filter((a) => a.id !== id && a.role === "admin" && a.is_active);
+      if (target.role === "admin" && remainingAdmins.length === 0) {
+        return { error: "Phải giữ lại ít nhất 1 tài khoản Admin đang hoạt động." };
+      }
+
+      if (session?.mode === "supabase") {
+        const supabase = getSupabaseBrowserClient();
+        if (supabase) {
+          const { error } = await supabase.from("rtg_ops_accounts").delete().eq("id", id);
+          if (error) return { error: error.message };
+        }
+      }
+
+      setDbAndPersist((prev) => ({
+        ...prev,
+        accounts: prev.accounts.filter((a) => a.id !== id),
+      }));
+
+      return {};
+    },
+    [db.accounts, isAdmin, session?.id, session?.mode, setDbAndPersist]
+  );
 
   // =========================================================================
   // STAFF OPERATIONS
@@ -953,6 +1223,8 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
       ready,
       supabaseEnabled,
       session,
+      isAdmin,
+      accounts: db.accounts,
       defaultTeam,
       staff: db.staff,
       periodPresets: db.periodPresets,
@@ -962,10 +1234,13 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
       productivityBatches: db.productivityBatches,
       shiftNoteSettings: db.shiftNoteSettings,
       syncNotice,
+      signInWithAccount,
       signInWithSupabase,
-      signInDemo,
       signOut,
       setDefaultTeam,
+      createAccount,
+      updateAccount,
+      deleteAccount,
       addStaff,
       updateStaff,
       deleteStaff,
@@ -985,13 +1260,17 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
       ready,
       supabaseEnabled,
       session,
+      isAdmin,
       defaultTeam,
       db,
       syncNotice,
+      signInWithAccount,
       signInWithSupabase,
-      signInDemo,
       signOut,
       setDefaultTeam,
+      createAccount,
+      updateAccount,
+      deleteAccount,
       addStaff,
       updateStaff,
       deleteStaff,

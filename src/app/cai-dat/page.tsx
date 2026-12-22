@@ -18,9 +18,11 @@ import {
   Save,
   Search,
   Settings,
+  Shield,
   Star,
   Trash2,
   Truck,
+  UserPlus,
   Users,
   Wrench,
 } from "lucide-react";
@@ -41,9 +43,9 @@ import { Badge } from "@/components/ui/badge";
 import { ModalDialog } from "@/components/ui/dialog";
 import { RichNoteEditor, ShiftNoteDisplay } from "@/components/rich-note-editor";
 import { extractPlainTextFromNote } from "@/lib/note-format";
-import type { PeriodType, StaffMember, TeamCode } from "@/types/rtg";
+import type { AppAccount, PeriodType, StaffMember, TeamCode, UserRole } from "@/types/rtg";
 
-type SettingsTab = "staff" | "presets" | "vehicles" | "notes";
+type SettingsTab = "staff" | "presets" | "vehicles" | "notes" | "accounts";
 
 function parseTeamCell(raw: unknown): TeamCode {
   const s = String(raw ?? "").trim().toUpperCase();
@@ -60,6 +62,8 @@ function parseBoolCell(raw: unknown): boolean {
 function SettingsPageContent() {
   const searchParams = useSearchParams();
   const {
+    isAdmin,
+    accounts,
     staff,
     periodPresets,
     lineVehicles,
@@ -73,6 +77,9 @@ function SettingsPageContent() {
     updateLineVehicle,
     assignVehicleToLine,
     saveShiftNoteSettings,
+    createAccount,
+    updateAccount,
+    deleteAccount,
     session,
     resetDemoData,
   } = useRtgStore();
@@ -86,12 +93,29 @@ function SettingsPageContent() {
   const [newQuickNote, setNewQuickNote] = useState("");
   const [savingNotes, setSavingNotes] = useState(false);
 
+  // --- Section 5: Admin Account Management state ---
+  const [newAccOpen, setNewAccOpen] = useState(false);
+  const [newAccUsername, setNewAccUsername] = useState("");
+  const [newAccPassword, setNewAccPassword] = useState("");
+  const [newAccDisplayName, setNewAccDisplayName] = useState("");
+  const [newAccRole, setNewAccRole] = useState<UserRole>("user");
+  const [newAccTeam, setNewAccTeam] = useState<TeamCode>("CA_1");
+  const [accountFormError, setAccountFormError] = useState<string | null>(null);
+  const [editingAccount, setEditingAccount] = useState<(AppAccount & { new_password: string }) | null>(null);
+  const [deletingAccount, setDeletingAccount] = useState<AppAccount | null>(null);
+
   useEffect(() => {
     const tabParam = searchParams.get("tab");
-    if (tabParam === "staff" || tabParam === "presets" || tabParam === "vehicles" || tabParam === "notes") {
+    if (
+      tabParam === "staff" ||
+      tabParam === "presets" ||
+      tabParam === "vehicles" ||
+      tabParam === "notes" ||
+      (tabParam === "accounts" && isAdmin)
+    ) {
       setActiveTab(tabParam);
     }
-  }, [searchParams]);
+  }, [searchParams, isAdmin]);
 
   useEffect(() => {
     setDefaultPngNote(shiftNoteSettings.default_note);
@@ -530,6 +554,60 @@ function SettingsPageContent() {
     showToast("Đã xóa mẫu ghi chú.");
   }
 
+  async function handleCreateAccountSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAccountFormError(null);
+    const res = await createAccount({
+      username: newAccUsername,
+      password: newAccPassword,
+      display_name: newAccDisplayName,
+      role: newAccRole,
+      default_team: newAccTeam,
+    });
+    if (res.error) {
+      setAccountFormError(res.error);
+      return;
+    }
+    setNewAccUsername("");
+    setNewAccPassword("");
+    setNewAccDisplayName("");
+    setNewAccRole("user");
+    setNewAccTeam("CA_1");
+    setNewAccOpen(false);
+    showToast(`Đã tạo tài khoản "${res.account?.username}" thành công.`);
+  }
+
+  async function handleSaveEditedAccount(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingAccount) return;
+    setAccountFormError(null);
+    const res = await updateAccount(editingAccount.id, {
+      display_name: editingAccount.display_name,
+      role: editingAccount.role,
+      default_team: editingAccount.default_team,
+      is_active: editingAccount.is_active,
+      new_password: editingAccount.new_password || undefined,
+    });
+    if (res.error) {
+      setAccountFormError(res.error);
+      return;
+    }
+    setEditingAccount(null);
+    showToast("Đã cập nhật thông tin tài khoản.");
+  }
+
+  async function handleConfirmDeleteAccount() {
+    if (!deletingAccount) return;
+    const res = await deleteAccount(deletingAccount.id);
+    if (res.error) {
+      showToast(res.error);
+      setDeletingAccount(null);
+      return;
+    }
+    showToast(`Đã xóa tài khoản "${deletingAccount.username}".`);
+    setDeletingAccount(null);
+  }
+
   const lineVehicleMap = useMemo(
     () => new Map(lineVehicles.map((lv) => [lv.line_code, lv])),
     [lineVehicles]
@@ -549,7 +627,7 @@ function SettingsPageContent() {
           </p>
         </div>
 
-        {session?.mode === "demo" && (
+        {session?.mode === "demo" && isAdmin && (
           <Button
             variant="outline"
             size="sm"
@@ -581,10 +659,11 @@ function SettingsPageContent() {
         className="flex overflow-x-auto gap-1 rounded-2xl bg-white p-1.5 border border-slate-200 shadow-xs"
       >
         {[
-          { id: "staff" as const, label: "1. Cập nhật Nhân sự", icon: Users },
+          { id: "staff" as const, label: "1. Nhân sự 3 ca", icon: Users },
           { id: "presets" as const, label: "2. 15 ngày đầu & cuối", icon: CalendarRange },
           { id: "vehicles" as const, label: "3. Vị trí Phương tiện", icon: Truck },
           { id: "notes" as const, label: "4. Ghi chú xuất PNG", icon: FileText },
+          ...(isAdmin ? [{ id: "accounts" as const, label: "5. Tài khoản (Admin)", icon: Shield }] : []),
         ].map((tab) => {
           const Icon = tab.icon;
           const selected = activeTab === tab.id;
@@ -683,15 +762,17 @@ function SettingsPageContent() {
                   <Plus className="h-4 w-4" aria-hidden="true" />
                   Thêm nhân sự
                 </Button>
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  disabled={staff.length === 0}
-                  onClick={() => setBulkDeleteMenuOpen(true)}
-                >
-                  <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  Xóa theo Ca / Đồng loạt
-                </Button>
+                {isAdmin && (
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    disabled={staff.length === 0}
+                    onClick={() => setBulkDeleteMenuOpen(true)}
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    Xóa theo Ca / Đồng loạt
+                  </Button>
+                )}
               </div>
             </CardHeader>
 
@@ -1413,6 +1494,354 @@ function SettingsPageContent() {
           </Card>
         </div>
       )}
+
+      {/* =================================================================== */}
+      {/* TAB 5: QUẢN LÝ TÀI KHOẢN & PHÂN QUYỀN (CHỈ DÀNH CHO ADMIN)          */}
+      {/* =================================================================== */}
+      {activeTab === "accounts" && isAdmin && (
+        <Card>
+          <CardHeader className="flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <Shield className="h-5 w-5 text-amber-600" aria-hidden="true" />
+                Quản lý Tài khoản đăng nhập ({accounts.length})
+              </CardTitle>
+              <CardDescription>
+                Chỉ tài khoản <strong>Admin</strong> mới có quyền tạo nick mới, phân quyền Admin / Người dùng, đặt lại mật khẩu hoặc xóa tài khoản.
+              </CardDescription>
+            </div>
+            <Button
+              variant="default"
+              size="sm"
+              onClick={() => {
+                setAccountFormError(null);
+                setNewAccOpen(true);
+              }}
+            >
+              <UserPlus className="h-4 w-4" aria-hidden="true" />
+              Tạo nick mới
+            </Button>
+          </CardHeader>
+
+          <CardContent className="pt-4">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Danh sách tài khoản đăng nhập hệ thống"
+              className="rtg-table-wrapper rounded-2xl border border-slate-200"
+            >
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="bg-slate-50 text-xs font-bold uppercase tracking-wide text-slate-600">
+                    <th className="py-3 px-3 border-b border-slate-200">Tên đăng nhập</th>
+                    <th className="py-3 px-3 border-b border-slate-200">Tên hiển thị</th>
+                    <th className="py-3 px-3 border-b border-slate-200">Quyền</th>
+                    <th className="py-3 px-3 border-b border-slate-200">Ca mặc định</th>
+                    <th className="py-3 px-3 border-b border-slate-200">Trạng thái</th>
+                    <th className="py-3 px-3 border-b border-slate-200 text-right">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {accounts.map((acc) => {
+                    const isSelf = session?.id === acc.id;
+                    return (
+                      <tr key={acc.id} className={cn("hover:bg-blue-50/30", !acc.is_active && "opacity-60")}>
+                        <th className="py-3 px-3 font-mono font-bold text-[#0F295C] bg-white">
+                          @{acc.username}
+                          {isSelf && (
+                            <Badge variant="default" className="ml-2">
+                              Bạn
+                            </Badge>
+                          )}
+                        </th>
+                        <td className="py-3 px-3 font-semibold text-slate-900">{acc.display_name}</td>
+                        <td className="py-3 px-3">
+                          <Badge variant={acc.role === "admin" ? "warning" : "muted"}>
+                            {acc.role === "admin" ? "Admin" : "Người dùng"}
+                          </Badge>
+                        </td>
+                        <td className="py-3 px-3">
+                          <Badge variant="navy">{TEAM_LABELS[acc.default_team]}</Badge>
+                        </td>
+                        <td className="py-3 px-3">
+                          <Badge variant={acc.is_active ? "success" : "danger"}>
+                            {acc.is_active ? "Đang hoạt động" : "Đã khóa"}
+                          </Badge>
+                        </td>
+                        <td className="py-3 px-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setAccountFormError(null);
+                                setEditingAccount({ ...acc, new_password: "" });
+                              }}
+                            >
+                              Sửa / Đổi MK
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={isSelf}
+                              className="text-red-600 hover:bg-red-50 hover:text-red-700 disabled:opacity-35"
+                              onClick={() => setDeletingAccount(acc)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              Xóa
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODAL: TẠO TÀI KHOẢN (NICK) MỚI (ADMIN)                             */}
+      {/* =================================================================== */}
+      <ModalDialog
+        open={newAccOpen}
+        onClose={() => setNewAccOpen(false)}
+        title="Tạo tài khoản (nick) mới"
+        description="Cấp tài khoản đăng nhập cho điều độ viên hoặc quản trị viên Tổ RTG."
+      >
+        <form onSubmit={handleCreateAccountSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="new-acc-user" className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                Tên đăng nhập (không dấu)
+              </label>
+              <input
+                id="new-acc-user"
+                type="text"
+                required
+                autoFocus
+                value={newAccUsername}
+                onChange={(e) => setNewAccUsername(e.target.value)}
+                placeholder="VD: dieudo_ca1"
+                className="w-full min-h-11 rounded-xl border border-slate-300 px-3.5 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="new-acc-pass" className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                Mật khẩu (tối thiểu 4 ký tự)
+              </label>
+              <input
+                id="new-acc-pass"
+                type="text"
+                required
+                minLength={4}
+                value={newAccPassword}
+                onChange={(e) => setNewAccPassword(e.target.value)}
+                placeholder="VD: 123456"
+                className="w-full min-h-11 rounded-xl border border-slate-300 px-3.5 text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="new-acc-name" className="block text-xs font-bold uppercase text-slate-600 mb-1">
+              Tên hiển thị
+            </label>
+            <input
+              id="new-acc-name"
+              type="text"
+              required
+              value={newAccDisplayName}
+              onChange={(e) => setNewAccDisplayName(e.target.value)}
+              placeholder="VD: Nguyễn Văn A (Tổ trưởng Ca 1)"
+              className="w-full min-h-11 rounded-xl border border-slate-300 px-3.5 text-sm"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="new-acc-role" className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                Phân quyền
+              </label>
+              <select
+                id="new-acc-role"
+                value={newAccRole}
+                onChange={(e) => setNewAccRole(e.target.value as UserRole)}
+                className="w-full min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-bold"
+              >
+                <option value="user">Người dùng (Vận hành)</option>
+                <option value="admin">Admin (Quản trị toàn quyền)</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="new-acc-team" className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                Ca mặc định
+              </label>
+              <select
+                id="new-acc-team"
+                value={newAccTeam}
+                onChange={(e) => setNewAccTeam(e.target.value as TeamCode)}
+                className="w-full min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-bold"
+              >
+                {TEAM_CODES.map((tc) => (
+                  <option key={tc} value={tc}>
+                    {TEAM_LABELS[tc]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {accountFormError && (
+            <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-semibold text-red-700">
+              {accountFormError}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setNewAccOpen(false)}>
+              Hủy
+            </Button>
+            <Button type="submit">
+              <UserPlus className="h-4 w-4" aria-hidden="true" />
+              Tạo tài khoản
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* =================================================================== */}
+      {/* MODAL: SỬA TÀI KHOẢN & ĐỔI MẬT KHẨU (ADMIN)                         */}
+      {/* =================================================================== */}
+      <ModalDialog
+        open={Boolean(editingAccount)}
+        onClose={() => setEditingAccount(null)}
+        title={editingAccount ? `Chỉnh sửa tài khoản @${editingAccount.username}` : ""}
+        description="Cập nhật tên hiển thị, phân quyền, ca mặc định hoặc đặt lại mật khẩu mới."
+      >
+        {editingAccount && (
+          <form onSubmit={handleSaveEditedAccount} className="space-y-4">
+            <div>
+              <label htmlFor="edit-acc-name" className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                Tên hiển thị
+              </label>
+              <input
+                id="edit-acc-name"
+                type="text"
+                required
+                value={editingAccount.display_name}
+                onChange={(e) => setEditingAccount({ ...editingAccount, display_name: e.target.value })}
+                className="w-full min-h-11 rounded-xl border border-slate-300 px-3.5 text-sm font-semibold"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="edit-acc-role" className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                  Phân quyền
+                </label>
+                <select
+                  id="edit-acc-role"
+                  value={editingAccount.role}
+                  onChange={(e) => setEditingAccount({ ...editingAccount, role: e.target.value as UserRole })}
+                  className="w-full min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-bold"
+                >
+                  <option value="user">Người dùng</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="edit-acc-team" className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                  Ca mặc định
+                </label>
+                <select
+                  id="edit-acc-team"
+                  value={editingAccount.default_team}
+                  onChange={(e) =>
+                    setEditingAccount({ ...editingAccount, default_team: e.target.value as TeamCode })
+                  }
+                  className="w-full min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-bold"
+                >
+                  {TEAM_CODES.map((tc) => (
+                    <option key={tc} value={tc}>
+                      {TEAM_LABELS[tc]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="edit-acc-pass" className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                Mật khẩu mới (để trống nếu giữ nguyên)
+              </label>
+              <input
+                id="edit-acc-pass"
+                type="text"
+                value={editingAccount.new_password}
+                onChange={(e) => setEditingAccount({ ...editingAccount, new_password: e.target.value })}
+                placeholder="Nhập mật khẩu mới..."
+                className="w-full min-h-11 rounded-xl border border-slate-300 px-3.5 text-sm font-mono"
+              />
+            </div>
+
+            <label className="flex items-center gap-2.5 text-sm font-semibold text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editingAccount.is_active}
+                onChange={(e) => setEditingAccount({ ...editingAccount, is_active: e.target.checked })}
+                className="h-4 w-4 rounded text-blue-600"
+              />
+              Cho phép tài khoản này đăng nhập
+            </label>
+
+            {accountFormError && (
+              <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-semibold text-red-700">
+                {accountFormError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" onClick={() => setEditingAccount(null)}>
+                Hủy
+              </Button>
+              <Button type="submit">
+                <Save className="h-4 w-4" aria-hidden="true" />
+                Lưu thay đổi
+              </Button>
+            </div>
+          </form>
+        )}
+      </ModalDialog>
+
+      {/* =================================================================== */}
+      {/* MODAL: XÁC NHẬN XÓA TÀI KHOẢN (ADMIN)                               */}
+      {/* =================================================================== */}
+      <ModalDialog
+        open={Boolean(deletingAccount)}
+        onClose={() => setDeletingAccount(null)}
+        title={deletingAccount ? `Xóa tài khoản @${deletingAccount.username}?` : "Xác nhận xóa tài khoản"}
+        description="Tài khoản bị xóa sẽ không thể đăng nhập vào hệ thống nữa."
+      >
+        {deletingAccount && (
+          <div className="space-y-4">
+            <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs font-semibold text-red-800">
+              Bạn đang xóa nick <strong>@{deletingAccount.username}</strong> ({deletingAccount.display_name}).
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" autoFocus onClick={() => setDeletingAccount(null)}>
+                Hủy
+              </Button>
+              <Button variant="destructive" onClick={() => void handleConfirmDeleteAccount()}>
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                Xác nhận xóa nick
+              </Button>
+            </div>
+          </div>
+        )}
+      </ModalDialog>
 
       {/* =================================================================== */}
       {/* MODAL: CHỌN XÓA THEO CA HOẶC XÓA ĐỒNG LOẠT TOÀN BỘ                  */}

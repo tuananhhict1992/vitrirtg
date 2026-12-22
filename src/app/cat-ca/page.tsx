@@ -1291,6 +1291,8 @@ function ShiftWizardContent() {
                         <Badge variant="default">
                           {periodLine} • {periodType === "first_half" ? "Xuất" : "Nhập"}
                         </Badge>
+                      ) : eligibility.eligible ? (
+                        <Badge variant="muted">Chưa gán xe • Vẫn trực</Badge>
                       ) : null}
                     </div>
 

@@ -3,6 +3,19 @@ export type ShiftType = "day" | "night";
 export type PeriodType = "first_half" | "second_half";
 export type VehicleStatus = "active" | "maintenance";
 export type ProductivityMetric = "total" | "lift" | "shifting";
+export type UserRole = "admin" | "user";
+
+export interface AppAccount {
+  id: string;
+  username: string;
+  password_hash: string;
+  display_name: string;
+  role: UserRole;
+  default_team: TeamCode;
+  is_active: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
 
 export interface StaffMember {
   id: string;
@@ -131,8 +144,10 @@ export interface ProductivityPreviewRow {
 
 export interface UserSession {
   id: string;
+  username: string;
   email: string;
   display_name: string;
+  role: UserRole;
   default_team: TeamCode;
   mode: "supabase" | "demo";
 }
