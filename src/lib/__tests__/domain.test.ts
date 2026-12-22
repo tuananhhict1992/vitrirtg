@@ -8,6 +8,7 @@ import {
   applyProductivityMerge,
   buildBoardGridBlocks,
   buildProductivityMergePreview,
+  computeShiftHistoryStats,
   generateFairAssignments,
   getActiveDutyRoster,
   getDefaultPeriodType,
@@ -568,5 +569,120 @@ describe("7. Nhân sự chưa gán phương tiện mặc định & Băm mật kh
     assert.equal(adminAcc.password_hash, hashAccountPassword("ADMIN", "admin123"));
     assert.notEqual(adminAcc.password_hash, hashAccountPassword("admin", "wrongpass"));
     assert.equal(ca1Acc.password_hash, hashAccountPassword("ca1", "123456"));
+  });
+});
+
+describe("8. Thống kê lịch sử ca: Trực 2 line & Trực B11/B12", () => {
+  it("Đếm chính xác số lần từng nhân sự trực 2 line (dọc + ngang) và số lần trực B11 hoặc B12", () => {
+    const tuan = SEED_STAFF.find((s) => s.full_name === "Phạm Như Tuấn")!;
+    const cuong = SEED_STAFF.find((s) => s.full_name === "Lê Ngọc Cường")!;
+    const the = SEED_STAFF.find((s) => s.full_name === "Trần Đình Thế")!;
+
+    const makeBaseAssignments = () =>
+      SEED_LINE_VEHICLES.map((lv) => ({
+        line_code: lv.line_code,
+        vehicle_code: lv.vehicle_code,
+        staff_id: null as string | null,
+        staff_name: "",
+        is_transferred: false,
+        is_highlighted: lv.is_highlighted,
+        vehicle_status: "active" as const,
+      }));
+
+    // Shift 1 (CA_1, 2026-12-20, day):
+    // - Phạm Như Tuấn trực 2 line dọc A02-A03
+    // - Trần Đình Thế trực B11
+    // - Lê Ngọc Cường trực B12
+    const s1Assign = makeBaseAssignments().map((a) => {
+      if (a.line_code === "A02" || a.line_code === "A03") {
+        return { ...a, staff_id: tuan.id, staff_name: tuan.full_name };
+      }
+      if (a.line_code === "B11") {
+        return { ...a, staff_id: the.id, staff_name: the.full_name };
+      }
+      if (a.line_code === "B12") {
+        return { ...a, staff_id: cuong.id, staff_name: cuong.full_name };
+      }
+      return a;
+    });
+
+    // Shift 2 (CA_1, 2026-12-21, night):
+    // - Phạm Như Tuấn chạy 2 line ngang A01-B01
+    // - Trần Đình Thế trực 2 line dọc B10-B11 (tính cả 1 lần trực 2 line dọc VÀ 1 lần trực B11!)
+    // - Phạm Như Tuấn KHÔNG ở B12; Trần Đình Thế KHÔNG ở B12; giả sử B12 do Lê Tuấn Anh trực
+    const tuanAnh = SEED_STAFF.find((s) => s.full_name === "Lê Tuấn Anh")!;
+    const s2Assign = makeBaseAssignments().map((a) => {
+      if (a.line_code === "A01" || a.line_code === "B01") {
+        return { ...a, staff_id: tuan.id, staff_name: tuan.full_name };
+      }
+      if (a.line_code === "B10" || a.line_code === "B11") {
+        return { ...a, staff_id: the.id, staff_name: the.full_name };
+      }
+      if (a.line_code === "B12") {
+        return { ...a, staff_id: tuanAnh.id, staff_name: tuanAnh.full_name };
+      }
+      return a;
+    });
+
+    const history = [
+      {
+        id: "sh-1",
+        shift_date: "2026-12-20",
+        team_code: "CA_1" as const,
+        shift_type: "day" as const,
+        period_type: "second_half" as const,
+        note: "",
+        assignments_snapshot: s1Assign,
+        created_at: "2026-12-20T06:00:00Z",
+      },
+      {
+        id: "sh-2",
+        shift_date: "2026-12-21",
+        team_code: "CA_1" as const,
+        shift_type: "night" as const,
+        period_type: "second_half" as const,
+        note: "",
+        assignments_snapshot: s2Assign,
+        created_at: "2026-12-21T18:00:00Z",
+      },
+    ];
+
+    const res = computeShiftHistoryStats({
+      shifts: history,
+      allStaff: SEED_STAFF,
+      teamFilter: "CA_1",
+      monthFilter: "2026-12",
+      includeZeroStaff: false,
+    });
+
+    assert.equal(res.filteredShiftCount, 2);
+    assert.equal(res.totalDualLineOccurrences, 3);
+    assert.equal(res.totalVerticalOccurrences, 2);
+    assert.equal(res.totalHorizontalOccurrences, 1);
+
+    const tuanDual = res.dualLineStats.find((x) => x.staff_id === tuan.id)!;
+    assert.equal(tuanDual.total_count, 2);
+    assert.equal(tuanDual.vertical_count, 1);
+    assert.equal(tuanDual.horizontal_count, 1);
+    assert.equal(tuanDual.entries[0].pair_label, "A01–B01");
+
+    const theDual = res.dualLineStats.find((x) => x.staff_id === the.id)!;
+    assert.equal(theDual.total_count, 1);
+    assert.equal(theDual.vertical_count, 1);
+    assert.equal(theDual.entries[0].pair_label, "B10–B11");
+
+    // B11 / B12 checks
+    assert.equal(res.totalB11Occurrences, 2);
+    assert.equal(res.totalB12Occurrences, 2);
+
+    const theB11 = res.b11B12Stats.find((x) => x.staff_id === the.id)!;
+    assert.equal(theB11.total_count, 2);
+    assert.equal(theB11.b11_count, 2);
+    assert.equal(theB11.b12_count, 0);
+
+    const cuongB12 = res.b11B12Stats.find((x) => x.staff_id === cuong.id)!;
+    assert.equal(cuongB12.total_count, 1);
+    assert.equal(cuongB12.b11_count, 0);
+    assert.equal(cuongB12.b12_count, 1);
   });
 });

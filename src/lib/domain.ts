@@ -1276,3 +1276,259 @@ export function aggregateProductivityForMonths(
     latestMonthWithData,
   };
 }
+
+// ============================================================================
+// SHIFT HISTORY STATISTICS (DUAL-LINE & B11/B12 COUNTS PER STAFF)
+// ============================================================================
+
+export interface DualLineHistoryEntry {
+  shift_id: string;
+  shift_date: string;
+  shift_type: ShiftType;
+  team_code: TeamCode;
+  pair_label: string;
+  orientation: "vertical" | "horizontal";
+}
+
+export interface StaffDualLineStat {
+  staff_id: string;
+  full_name: string;
+  team_code: TeamCode | null;
+  total_count: number;
+  vertical_count: number; // Trực 2 line (dọc)
+  horizontal_count: number; // Phương tiện chạy 2 line (ngang)
+  entries: DualLineHistoryEntry[];
+}
+
+export interface B11B12HistoryEntry {
+  shift_id: string;
+  shift_date: string;
+  shift_type: ShiftType;
+  team_code: TeamCode;
+  line_code: "B11" | "B12";
+}
+
+export interface StaffB11B12Stat {
+  staff_id: string;
+  full_name: string;
+  team_code: TeamCode | null;
+  total_count: number;
+  b11_count: number;
+  b12_count: number;
+  entries: B11B12HistoryEntry[];
+}
+
+export function computeShiftHistoryStats(params: {
+  shifts: ShiftRecord[];
+  allStaff: StaffMember[];
+  teamFilter?: TeamCode | "ALL";
+  monthFilter?: string; // "ALL" or "YYYY-MM"
+  includeZeroStaff?: boolean;
+}): {
+  filteredShiftCount: number;
+  dualLineStats: StaffDualLineStat[];
+  totalDualLineOccurrences: number;
+  totalVerticalOccurrences: number;
+  totalHorizontalOccurrences: number;
+  b11B12Stats: StaffB11B12Stat[];
+  totalB11Occurrences: number;
+  totalB12Occurrences: number;
+} {
+  const {
+    shifts,
+    allStaff,
+    teamFilter = "ALL",
+    monthFilter = "ALL",
+    includeZeroStaff = false,
+  } = params;
+
+  const staffMap = new Map(allStaff.map((s) => [s.id, s]));
+
+  const filteredShifts = shifts.filter((sh) => {
+    if (teamFilter !== "ALL" && sh.team_code !== teamFilter) return false;
+    if (monthFilter !== "ALL" && !sh.shift_date.startsWith(monthFilter)) return false;
+    return true;
+  });
+
+  const dualMap = new Map<string, StaffDualLineStat>();
+  const b11B12Map = new Map<string, StaffB11B12Stat>();
+
+  const ensureDual = (staffId: string, fallbackName: string, fallbackTeam: TeamCode | null): StaffDualLineStat => {
+    const existing = dualMap.get(staffId);
+    if (existing) return existing;
+    const known = staffMap.get(staffId);
+    const created: StaffDualLineStat = {
+      staff_id: staffId,
+      full_name: known?.full_name ?? fallbackName,
+      team_code: known?.team_code ?? fallbackTeam,
+      total_count: 0,
+      vertical_count: 0,
+      horizontal_count: 0,
+      entries: [],
+    };
+    dualMap.set(staffId, created);
+    return created;
+  };
+
+  const ensureB11B12 = (staffId: string, fallbackName: string, fallbackTeam: TeamCode | null): StaffB11B12Stat => {
+    const existing = b11B12Map.get(staffId);
+    if (existing) return existing;
+    const known = staffMap.get(staffId);
+    const created: StaffB11B12Stat = {
+      staff_id: staffId,
+      full_name: known?.full_name ?? fallbackName,
+      team_code: known?.team_code ?? fallbackTeam,
+      total_count: 0,
+      b11_count: 0,
+      b12_count: 0,
+      entries: [],
+    };
+    b11B12Map.set(staffId, created);
+    return created;
+  };
+
+  if (includeZeroStaff) {
+    for (const s of allStaff) {
+      if (!s.is_active) continue;
+      if (teamFilter !== "ALL" && s.team_code !== teamFilter) continue;
+      ensureDual(s.id, s.full_name, s.team_code);
+      ensureB11B12(s.id, s.full_name, s.team_code);
+    }
+  }
+
+  let totalVerticalOccurrences = 0;
+  let totalHorizontalOccurrences = 0;
+  let totalB11Occurrences = 0;
+  let totalB12Occurrences = 0;
+
+  for (const sh of filteredShifts) {
+    // 1. Dual-line shifts (both vertical "Trực 2 line" and horizontal "Phương tiện chạy 2 line")
+    const blocks = buildBoardGridBlocks(sh.assignments_snapshot);
+    const countedDualStaffInShift = new Set<string>();
+
+    for (const block of blocks) {
+      if (block.type === "merged_vertical" && block.first.staff_id) {
+        const stat = ensureDual(
+          block.first.staff_id,
+          block.first.staff_name ?? "",
+          block.first.transfer_team_code ?? sh.team_code
+        );
+        stat.total_count += 1;
+        stat.vertical_count += 1;
+        stat.entries.push({
+          shift_id: sh.id,
+          shift_date: sh.shift_date,
+          shift_type: sh.shift_type,
+          team_code: sh.team_code,
+          pair_label: `${block.first.line_code}–${block.second.line_code}`,
+          orientation: "vertical",
+        });
+        totalVerticalOccurrences += 1;
+        countedDualStaffInShift.add(block.first.staff_id);
+      } else if (block.type === "merged_horizontal" && block.left.staff_id) {
+        const stat = ensureDual(
+          block.left.staff_id,
+          block.left.staff_name ?? "",
+          block.left.transfer_team_code ?? sh.team_code
+        );
+        stat.total_count += 1;
+        stat.horizontal_count += 1;
+        stat.entries.push({
+          shift_id: sh.id,
+          shift_date: sh.shift_date,
+          shift_type: sh.shift_type,
+          team_code: sh.team_code,
+          pair_label: `${block.left.line_code}–${block.right.line_code}`,
+          orientation: "horizontal",
+        });
+        totalHorizontalOccurrences += 1;
+        countedDualStaffInShift.add(block.left.staff_id);
+      }
+    }
+
+    // Fallback check in case any historical shift had a staff on >= 2 active lines outside standard blocks
+    const linesByStaff = new Map<string, { name: string; team: TeamCode | null; lines: string[] }>();
+    for (const a of sh.assignments_snapshot) {
+      if (!a.staff_id || a.vehicle_status === "maintenance") continue;
+      if (countedDualStaffInShift.has(a.staff_id)) continue;
+      const cur: { name: string; team: TeamCode | null; lines: string[] } = linesByStaff.get(a.staff_id) ?? {
+        name: a.staff_name ?? "",
+        team: a.transfer_team_code ?? sh.team_code,
+        lines: [],
+      };
+      cur.lines.push(a.line_code);
+      linesByStaff.set(a.staff_id, cur);
+    }
+    for (const [staffId, info] of linesByStaff.entries()) {
+      if (info.lines.length >= 2) {
+        const stat = ensureDual(staffId, info.name, info.team);
+        const isHorizontal = info.lines.length === 2 && isAllowedCrossDualPair(info.lines[0], info.lines[1]);
+        stat.total_count += 1;
+        if (isHorizontal) {
+          stat.horizontal_count += 1;
+          totalHorizontalOccurrences += 1;
+        } else {
+          stat.vertical_count += 1;
+          totalVerticalOccurrences += 1;
+        }
+        stat.entries.push({
+          shift_id: sh.id,
+          shift_date: sh.shift_date,
+          shift_type: sh.shift_type,
+          team_code: sh.team_code,
+          pair_label: info.lines.join("–"),
+          orientation: isHorizontal ? "horizontal" : "vertical",
+        });
+      }
+    }
+
+    // 2. B11 & B12 assignments
+    for (const a of sh.assignments_snapshot) {
+      if (!a.staff_id || a.vehicle_status === "maintenance") continue;
+      if (a.line_code !== "B11" && a.line_code !== "B12") continue;
+      const stat = ensureB11B12(a.staff_id, a.staff_name ?? "", a.transfer_team_code ?? sh.team_code);
+      stat.total_count += 1;
+      if (a.line_code === "B11") {
+        stat.b11_count += 1;
+        totalB11Occurrences += 1;
+      } else {
+        stat.b12_count += 1;
+        totalB12Occurrences += 1;
+      }
+      stat.entries.push({
+        shift_id: sh.id,
+        shift_date: sh.shift_date,
+        shift_type: sh.shift_type,
+        team_code: sh.team_code,
+        line_code: a.line_code,
+      });
+    }
+  }
+
+  const sortEntriesDesc = <T extends { shift_date: string; shift_type: ShiftType }>(arr: T[]) =>
+    arr.sort((a, b) => shiftChronologyKey(b.shift_date, b.shift_type) - shiftChronologyKey(a.shift_date, a.shift_type));
+
+  const dualLineStats = Array.from(dualMap.values())
+    .map((s) => ({ ...s, entries: sortEntriesDesc(s.entries) }))
+    .sort((a, b) => b.total_count - a.total_count || a.full_name.localeCompare(b.full_name, "vi"));
+
+  const b11B12Stats = Array.from(b11B12Map.values())
+    .map((s) => ({ ...s, entries: sortEntriesDesc(s.entries) }))
+    .sort(
+      (a, b) =>
+        b.total_count - a.total_count ||
+        b.b11_count - a.b11_count ||
+        a.full_name.localeCompare(b.full_name, "vi")
+    );
+
+  return {
+    filteredShiftCount: filteredShifts.length,
+    dualLineStats,
+    totalDualLineOccurrences: totalVerticalOccurrences + totalHorizontalOccurrences,
+    totalVerticalOccurrences,
+    totalHorizontalOccurrences,
+    b11B12Stats,
+    totalB11Occurrences,
+    totalB12Occurrences,
+  };
+}
