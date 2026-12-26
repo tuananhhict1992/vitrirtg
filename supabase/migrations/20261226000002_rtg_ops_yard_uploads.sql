@@ -29,3 +29,7 @@ CREATE POLICY "rtg_ops_auth_update_rtg_ops_yard_uploads"
   ON public.rtg_ops_yard_uploads FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
 CREATE POLICY "rtg_ops_auth_delete_rtg_ops_yard_uploads"
   ON public.rtg_ops_yard_uploads FOR DELETE TO authenticated USING (true);
+
+-- Bổ sung cột attendance_records cho bảng rtg_ops_shifts (lưu trạng thái Trực / Đổi ca / Nghỉ để tính công)
+ALTER TABLE public.rtg_ops_shifts
+  ADD COLUMN IF NOT EXISTS attendance_records JSONB NOT NULL DEFAULT '[]'::jsonb;

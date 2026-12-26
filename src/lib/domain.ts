@@ -1,4 +1,5 @@
 import type {
+  AttendanceStatus,
   FatigueWarning,
   LineVehicle,
   MonthlyProductivity,
@@ -388,13 +389,17 @@ export function getActiveDutyRoster(params: {
   shiftDate: string;
   shiftType: ShiftType;
   absentStaffIds: Set<string>;
+  swappedStaffIds?: Set<string>;
   forcedDutyStaffIds?: Set<string>;
   transferredStaffIds: Set<string>;
 }): {
   teamRoster: Array<{
     staff: StaffMember;
     eligibility: EligibilityResult;
+    attendanceStatus: AttendanceStatus;
     isAbsent: boolean;
+    isSwapped: boolean;
+    isCountedWorkday: boolean;
     lockedLine: string | null;
     periodLine: string | null;
     includedInDuty: boolean;
@@ -415,6 +420,7 @@ export function getActiveDutyRoster(params: {
     shiftDate,
     shiftType,
     absentStaffIds,
+    swappedStaffIds = new Set<string>(),
     forcedDutyStaffIds = new Set<string>(),
     transferredStaffIds,
   } = params;
@@ -422,7 +428,7 @@ export function getActiveDutyRoster(params: {
   const presetSet = new Set(presetStaffIds);
 
   // Include ALL active staff of this team (even those without a default Line/vehicle assigned!)
-  // so unassigned/reserve staff still join duty unless explicitly marked "Nghỉ" or ineligible.
+  // so unassigned/reserve staff still join duty unless explicitly marked "Nghỉ", "Đổi ca", or ineligible.
   // Order: staff with fixed/configured Line first (sorted by Line A01..B12), then unassigned staff alphabetically.
   const lineOrderIndex = new Map(ALL_LINE_CODES.map((code, idx) => [code, idx]));
   const baseTeamList = [...activeTeamStaff].sort((a, b) => {
@@ -437,12 +443,30 @@ export function getActiveDutyRoster(params: {
   const teamRoster = baseTeamList.map((staff) => {
     const eligibility = checkStaffShiftEligibility(staff, shiftDate, shiftType);
     const isForcedDuty = forcedDutyStaffIds.has(staff.id);
-    const isAbsent = absentStaffIds.has(staff.id) || (!eligibility.eligible && !isForcedDuty);
-    const includedInDuty = !isAbsent;
+    const isSwapped = swappedStaffIds.has(staff.id);
+    const isAbsent = !isSwapped && (absentStaffIds.has(staff.id) || (!eligibility.eligible && !isForcedDuty));
+    const attendanceStatus: AttendanceStatus = isSwapped
+      ? "swapped"
+      : isAbsent
+      ? "absent"
+      : "working";
+    const includedInDuty = attendanceStatus === "working";
+    // Trực ("working") và Đổi ca ("swapped") đều được TÍNH CÔNG; Nghỉ ("absent") KHÔNG tính công.
+    const isCountedWorkday = attendanceStatus === "working" || attendanceStatus === "swapped";
     const lockedLine = includedInDuty && staff.default_line_code ? staff.default_line_code : null;
     const configuredLine = presetLineAssignments[staff.id] ?? null;
     const periodLine = lockedLine ?? (includedInDuty ? configuredLine : null);
-    return { staff, eligibility, isAbsent, lockedLine, periodLine, includedInDuty };
+    return {
+      staff,
+      eligibility,
+      attendanceStatus,
+      isAbsent,
+      isSwapped,
+      isCountedWorkday,
+      lockedLine,
+      periodLine,
+      includedInDuty,
+    };
   });
 
   const transferredRoster = allStaff.filter(
@@ -1179,10 +1203,80 @@ export function getFiscalMonthsForPeriod(params: {
   return [allFiscalMonths[0]];
 }
 
+export interface StaffWorkdayBreakdown {
+  totalWorkdays: number; // workingDays + swappedDays (Trực + Đổi ca đều tính công)
+  workingDays: number;   // số ca Trực
+  swappedDays: number;   // số ca Đổi ca (vẫn tính công)
+  absentDays: number;    // số ca Nghỉ (không tính công)
+}
+
+/**
+ * Tính số ngày công của từng nhân sự từ lịch sử các ca đã cắt trong các tháng thuộc kỳ thống kê:
+ * - Trực ("working"): +1 công
+ * - Đổi ca ("swapped"): +1 công (vẫn tính công)
+ * - Nghỉ ("absent"): 0 công (không tính công)
+ * - Ca cũ chưa có `attendance_records`: tự động đếm theo nhân sự chính ca có mặt trên bảng phân công (không nhân đôi nếu trực 2 line).
+ */
+export function computeStaffWorkdaysForMonths(
+  shifts: ShiftRecord[],
+  months: YearMonth[]
+): Record<string, StaffWorkdayBreakdown> {
+  const monthKeys = new Set(months.map((m) => `${m.year}-${String(m.month).padStart(2, "0")}`));
+  const result: Record<string, StaffWorkdayBreakdown> = {};
+
+  const ensure = (staffId: string): StaffWorkdayBreakdown => {
+    if (!result[staffId]) {
+      result[staffId] = { totalWorkdays: 0, workingDays: 0, swappedDays: 0, absentDays: 0 };
+    }
+    return result[staffId];
+  };
+
+  for (const sh of shifts) {
+    const ymKey = sh.shift_date.slice(0, 7);
+    if (!monthKeys.has(ymKey)) continue;
+
+    if (Array.isArray(sh.attendance_records) && sh.attendance_records.length > 0) {
+      const seenInShift = new Set<string>();
+      for (const rec of sh.attendance_records) {
+        if (!rec.staff_id || seenInShift.has(rec.staff_id)) continue;
+        seenInShift.add(rec.staff_id);
+        const item = ensure(rec.staff_id);
+        if (rec.status === "working") {
+          item.workingDays += 1;
+          item.totalWorkdays += 1;
+        } else if (rec.status === "swapped") {
+          item.swappedDays += 1;
+          item.totalWorkdays += 1;
+        } else {
+          item.absentDays += 1;
+        }
+      }
+    } else {
+      // Legacy shifts without attendance_records: count unique own-team operators assigned to active lines
+      const seenOwnStaff = new Set<string>();
+      for (const a of sh.assignments_snapshot) {
+        if (!a.staff_id || a.is_transferred || a.vehicle_status === "maintenance") continue;
+        if (seenOwnStaff.has(a.staff_id)) continue;
+        seenOwnStaff.add(a.staff_id);
+        const item = ensure(a.staff_id);
+        item.workingDays += 1;
+        item.totalWorkdays += 1;
+      }
+    }
+  }
+
+  return result;
+}
+
 export interface StaffProductivitySummary {
   staff: StaffMember;
   monthlyValues: Record<string, number>; // key: "YYYY-MM"
   total: number;
+  workdays: number;       // tổng ngày công (Trực + Đổi ca)
+  workingDays: number;    // số ca Trực
+  swappedDays: number;    // số ca Đổi ca
+  absentDays: number;     // số ca Nghỉ
+  dailyAverage: number | null; // sản lượng trung bình / ngày công (null nếu chưa có ngày công)
 }
 
 export function aggregateProductivityForMonths(
@@ -1190,11 +1284,13 @@ export function aggregateProductivityForMonths(
   records: MonthlyProductivity[],
   months: YearMonth[],
   teamFilter: TeamCode | "ALL" = "ALL",
-  metric: ProductivityMetric = "total"
+  metric: ProductivityMetric = "total",
+  shifts: ShiftRecord[] = []
 ): {
   rows: StaffProductivitySummary[];
   totalValue: number;
   averagePerStaff: number;
+  averageDailyPerStaff: number | null;
   topStaff: StaffProductivitySummary | null;
   teamTotals: Record<TeamCode, number>;
   monthlyTotals: Array<{ key: string; label: string; total: number; CA_1: number; CA_2: number; CA_3: number }>;
@@ -1202,6 +1298,7 @@ export function aggregateProductivityForMonths(
 } {
   const monthKeys = new Set(months.map((m) => `${m.year}-${String(m.month).padStart(2, "0")}`));
   const staffMap = new Map(staffList.map((s) => [s.id, s]));
+  const workdaysByStaff = computeStaffWorkdaysForMonths(shifts, months);
 
   const perStaffMonth = new Map<string, Record<string, number>>();
   const teamTotals: Record<TeamCode, number> = { CA_1: 0, CA_2: 0, CA_3: 0 };
@@ -1242,13 +1339,28 @@ export function aggregateProductivityForMonths(
     .map((staff) => {
       const mv = perStaffMonth.get(staff.id) ?? {};
       const total = months.reduce((acc, m) => acc + (mv[`${m.year}-${String(m.month).padStart(2, "0")}`] ?? 0), 0);
-      return { staff, monthlyValues: mv, total };
+      const wd = workdaysByStaff[staff.id] ?? { totalWorkdays: 0, workingDays: 0, swappedDays: 0, absentDays: 0 };
+      const dailyAverage = wd.totalWorkdays > 0 ? Math.round((total / wd.totalWorkdays) * 10) / 10 : null;
+      return {
+        staff,
+        monthlyValues: mv,
+        total,
+        workdays: wd.totalWorkdays,
+        workingDays: wd.workingDays,
+        swappedDays: wd.swappedDays,
+        absentDays: wd.absentDays,
+        dailyAverage,
+      };
     })
     .sort((a, b) => b.total - a.total || a.staff.full_name.localeCompare(b.staff.full_name, "vi"));
 
   const totalValue = rows.reduce((sum, r) => sum + r.total, 0);
   const activeCount = rows.filter((r) => r.total > 0).length || rows.length || 1;
   const averagePerStaff = Math.round(totalValue / activeCount);
+  const totalWorkdaysAll = rows.reduce((sum, r) => sum + r.workdays, 0);
+  const totalProdWithWorkdays = rows.reduce((sum, r) => (r.workdays > 0 ? sum + r.total : sum), 0);
+  const averageDailyPerStaff =
+    totalWorkdaysAll > 0 ? Math.round((totalProdWithWorkdays / totalWorkdaysAll) * 10) / 10 : null;
   const topStaff = rows.length > 0 && rows[0].total > 0 ? rows[0] : null;
 
   const monthlyTotals = months.map((m) => {
@@ -1270,6 +1382,7 @@ export function aggregateProductivityForMonths(
     rows,
     totalValue,
     averagePerStaff,
+    averageDailyPerStaff,
     topStaff,
     teamTotals,
     monthlyTotals,

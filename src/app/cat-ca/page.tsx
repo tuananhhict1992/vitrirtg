@@ -55,9 +55,9 @@ import { RichNoteEditor } from "@/components/rich-note-editor";
 import { YardLineDetailModal } from "@/components/yard-line-detail-modal";
 import { YardVesselUploaderGrid } from "@/components/yard-vessel-uploader";
 import { extractPlainTextFromNote } from "@/lib/note-format";
-import { getYardDensityTone, summarizeYardUploads } from "@/lib/yard-parser";
+import { summarizeYardUploads } from "@/lib/yard-parser";
 import type { BoardGridBlock } from "@/lib/domain";
-import type { FatigueWarning, PeriodType, ShiftAssignment, ShiftType, TeamCode } from "@/types/rtg";
+import type { AttendanceStatus, FatigueWarning, PeriodType, ShiftAssignment, ShiftType, TeamCode } from "@/types/rtg";
 
 type WizardStep = 1 | 2 | 3 | 4;
 
@@ -104,6 +104,7 @@ function ShiftWizardContent() {
 
   // Step 2 state
   const [absentStaffIds, setAbsentStaffIds] = useState<Set<string>>(() => new Set());
+  const [swappedStaffIds, setSwappedStaffIds] = useState<Set<string>>(() => new Set());
   const [forcedDutyStaffIds, setForcedDutyStaffIds] = useState<Set<string>>(() => new Set());
   const [transferredStaffIds, setTransferredStaffIds] = useState<Set<string>>(() => new Set());
   const [attendanceSearch, setAttendanceSearch] = useState("");
@@ -128,16 +129,6 @@ function ShiftWizardContent() {
     const v1 = info?.vessel1Count ?? 0;
     const v2 = info?.vessel2Count ?? 0;
     const hasBoth = yardSummary.hasVessel1 && yardSummary.hasVessel2;
-    const tone = getYardDensityTone(total);
-
-    const toneClass =
-      total === 0
-        ? "bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200"
-        : tone === "high"
-        ? "bg-red-100 border-red-400 text-slate-950 hover:bg-red-200"
-        : tone === "medium"
-        ? "bg-amber-100 border-amber-400 text-slate-950 hover:bg-amber-200"
-        : "bg-sky-100 border-sky-300 text-slate-950 hover:bg-sky-200";
 
     return (
       <button
@@ -148,13 +139,15 @@ function ShiftWizardContent() {
         }}
         title={`Xem bảng chi tiết 5 cột của Line ${lineCode}`}
         className={cn(
-          "inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-extrabold whitespace-nowrap transition-colors cursor-pointer tabular-nums",
-          toneClass
+          "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-extrabold whitespace-nowrap transition-colors cursor-pointer tabular-nums",
+          total === 0
+            ? "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"
+            : "bg-slate-100 border-slate-300 text-slate-950 hover:bg-blue-100 hover:border-blue-400"
         )}
       >
         {hasBoth ? (
           <span>
-            T1: {v1} | T2: {v2}
+            T1:{v1} · T2:{v2}
           </span>
         ) : (
           <span>{total} cont</span>
@@ -213,7 +206,24 @@ function ShiftWizardContent() {
       found.assignments_snapshot.filter((a) => !a.is_transferred && a.staff_id).map((a) => a.staff_id!)
     );
     setTransferredStaffIds(dcIds);
-    setForcedDutyStaffIds(assignedOwnIds);
+    if (Array.isArray(found.attendance_records) && found.attendance_records.length > 0) {
+      const savedAbsent = new Set(
+        found.attendance_records.filter((r) => r.status === "absent").map((r) => r.staff_id)
+      );
+      const savedSwapped = new Set(
+        found.attendance_records.filter((r) => r.status === "swapped").map((r) => r.staff_id)
+      );
+      const savedWorking = new Set(
+        found.attendance_records.filter((r) => r.status === "working").map((r) => r.staff_id)
+      );
+      setAbsentStaffIds(savedAbsent);
+      setSwappedStaffIds(savedSwapped);
+      setForcedDutyStaffIds(new Set([...savedWorking, ...assignedOwnIds]));
+    } else {
+      setAbsentStaffIds(new Set());
+      setSwappedStaffIds(new Set());
+      setForcedDutyStaffIds(assignedOwnIds);
+    }
     setStep(3);
   }, [editShiftId, shifts]);
 
@@ -229,6 +239,7 @@ function ShiftWizardContent() {
     setTeamCode(nextTeam);
     setDefaultTeam(nextTeam);
     setAbsentStaffIds(new Set());
+    setSwappedStaffIds(new Set());
     setForcedDutyStaffIds(new Set());
     setTransferredStaffIds(new Set());
     setReinforceTeamFilter("ALL");
@@ -252,7 +263,7 @@ function ShiftWizardContent() {
     [currentPeriodPreset]
   );
 
-  // Compute Step 2 active duty roster (full team list; user can toggle Trực / Nghỉ for anyone)
+  // Compute Step 2 active duty roster (full team list; user can toggle Trực / Đổi ca / Nghỉ for anyone)
   const rosterInfo = useMemo(
     () =>
       getActiveDutyRoster({
@@ -263,6 +274,7 @@ function ShiftWizardContent() {
         shiftDate,
         shiftType,
         absentStaffIds,
+        swappedStaffIds,
         forcedDutyStaffIds,
         transferredStaffIds,
       }),
@@ -274,6 +286,7 @@ function ShiftWizardContent() {
       shiftDate,
       shiftType,
       absentStaffIds,
+      swappedStaffIds,
       forcedDutyStaffIds,
       transferredStaffIds,
     ]
@@ -298,9 +311,14 @@ function ShiftWizardContent() {
   // Validation for Step 3
   const validation = useMemo(() => validateAssignments(assignments), [assignments]);
 
-  function setStaffDutyStatus(staffId: string, onDuty: boolean) {
-    if (onDuty) {
+  function setStaffAttendanceStatus(staffId: string, status: AttendanceStatus) {
+    if (status === "working") {
       setAbsentStaffIds((prev) => {
+        const next = new Set(prev);
+        next.delete(staffId);
+        return next;
+      });
+      setSwappedStaffIds((prev) => {
         const next = new Set(prev);
         next.delete(staffId);
         return next;
@@ -310,10 +328,31 @@ function ShiftWizardContent() {
         next.add(staffId);
         return next;
       });
+    } else if (status === "swapped") {
+      setAbsentStaffIds((prev) => {
+        const next = new Set(prev);
+        next.delete(staffId);
+        return next;
+      });
+      setForcedDutyStaffIds((prev) => {
+        const next = new Set(prev);
+        next.delete(staffId);
+        return next;
+      });
+      setSwappedStaffIds((prev) => {
+        const next = new Set(prev);
+        next.add(staffId);
+        return next;
+      });
     } else {
       setAbsentStaffIds((prev) => {
         const next = new Set(prev);
         next.add(staffId);
+        return next;
+      });
+      setSwappedStaffIds((prev) => {
+        const next = new Set(prev);
+        next.delete(staffId);
         return next;
       });
       setForcedDutyStaffIds((prev) => {
@@ -326,6 +365,7 @@ function ShiftWizardContent() {
 
   function handleSetAllTeamDuty(onDuty: boolean) {
     const teamIds = rosterInfo.teamRoster.map((r) => r.staff.id);
+    setSwappedStaffIds(new Set());
     if (onDuty) {
       setAbsentStaffIds(new Set());
       setForcedDutyStaffIds(new Set(teamIds));
@@ -489,6 +529,11 @@ function ShiftWizardContent() {
   }
 
   async function persistCurrentShift() {
+    const attendanceRecords = rosterInfo.teamRoster.map((r) => ({
+      staff_id: r.staff.id,
+      staff_name: r.staff.full_name,
+      status: r.attendanceStatus,
+    }));
     const saved = await saveShift({
       id: editingRecordId,
       shift_date: shiftDate,
@@ -497,6 +542,7 @@ function ShiftWizardContent() {
       period_type: periodType,
       note,
       assignments_snapshot: assignments,
+      attendance_records: attendanceRecords,
     });
     setEditingRecordId(saved.id);
     return saved;
@@ -933,19 +979,26 @@ function ShiftWizardContent() {
               )}
             </div>
             {isMaint ? (
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-red-700">
-                <Wrench className="h-3 w-3" aria-hidden="true" /> Xe bảo dưỡng
-              </span>
-            ) : refProd ? (
-              <span className="inline-block mt-0.5 rounded px-1.5 py-0.5 text-[10.5px] font-bold bg-emerald-50 text-slate-950 border border-emerald-300/80">
-                {refProd}
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-red-700">
+                  <Wrench className="h-3 w-3" aria-hidden="true" /> Xe bảo dưỡng
+                </span>
+                {renderYardCountBadge(code)}
+              </div>
+            ) : refProd || yardSummary.hasAnyData ? (
+              <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                {refProd && (
+                  <span className="inline-block rounded px-1.5 py-0.5 text-[10.5px] font-bold bg-emerald-50 text-slate-950 border border-emerald-300/80">
+                    {refProd}
+                  </span>
+                )}
+                {renderYardCountBadge(code)}
+              </div>
             ) : null}
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {renderYardCountBadge(code)}
           {row.is_transferred && !isMaint && (
             <span className="rounded-full px-2.5 py-0.5 text-[11px] font-extrabold border whitespace-nowrap bg-purple-100 text-slate-950 border-purple-300">
               {row.transfer_team_code ? TEAM_LABELS[row.transfer_team_code] : "Ca khác"}
@@ -1293,9 +1346,10 @@ function ShiftWizardContent() {
                     Toàn bộ nhân sự {TEAM_LABELS[teamCode]} ({rosterInfo.teamRoster.length} người)
                   </CardTitle>
                   <CardDescription>
-                    Đang trực: <strong>{rosterInfo.teamRoster.filter((r) => r.includedInDuty).length}</strong> • Nghỉ:{" "}
-                    <strong>{rosterInfo.teamRoster.filter((r) => !r.includedInDuty).length}</strong> — Bấm chọn{" "}
-                    <strong>Trực</strong> hoặc <strong>Nghỉ</strong> cho từng người.
+                    Trực: <strong>{rosterInfo.teamRoster.filter((r) => r.attendanceStatus === "working").length}</strong> •{" "}
+                    Đổi ca (vẫn tính công):{" "}
+                    <strong>{rosterInfo.teamRoster.filter((r) => r.attendanceStatus === "swapped").length}</strong> • Nghỉ (không tính công):{" "}
+                    <strong>{rosterInfo.teamRoster.filter((r) => r.attendanceStatus === "absent").length}</strong>
                   </CardDescription>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1321,13 +1375,15 @@ function ShiftWizardContent() {
                   const q = attendanceSearch.trim().toLowerCase();
                   return !q || r.staff.full_name.toLowerCase().includes(q);
                 })
-                .map(({ staff: s, eligibility, isAbsent, lockedLine, periodLine, includedInDuty }) => (
+                .map(({ staff: s, eligibility, attendanceStatus, isAbsent, isSwapped, lockedLine, periodLine, includedInDuty }) => (
                   <div
                     key={s.id}
                     className={cn(
-                      "rounded-2xl border p-3 flex items-center justify-between gap-2 transition-all",
+                      "rounded-2xl border p-3 flex flex-col gap-2.5 transition-all",
                       isAbsent
                         ? "bg-red-50/70 border-red-200"
+                        : isSwapped
+                        ? "bg-indigo-50/70 border-indigo-300"
                         : lockedLine
                         ? "bg-blue-50/70 border-blue-300"
                         : "bg-white border-slate-200"
@@ -1338,7 +1394,7 @@ function ShiftWizardContent() {
                         <span
                           className={cn(
                             "text-sm font-bold truncate",
-                            !includedInDuty ? "text-slate-500 line-through" : "text-slate-900"
+                            isAbsent ? "text-slate-500 line-through" : "text-slate-950"
                           )}
                         >
                           {s.full_name}
@@ -1359,43 +1415,60 @@ function ShiftWizardContent() {
 
                       {!eligibility.eligible && isAbsent ? (
                         <p className="text-[11px] font-bold text-amber-800">
-                          Gợi ý nghỉ ({eligibility.reason}) — bấm Trực nếu vẫn đi làm
+                          Gợi ý nghỉ ({eligibility.reason}) — không tính công
+                        </p>
+                      ) : isSwapped ? (
+                        <p className="text-[11px] font-bold text-indigo-800">
+                          Đổi ca — <strong>vẫn tính công</strong>{s.default_line_code ? ` • mở khóa ${s.default_line_code}` : ""}
                         </p>
                       ) : isAbsent ? (
                         <p className="text-[11px] font-bold text-red-700">
-                          Đã chọn Nghỉ{s.default_line_code ? ` — mở khóa ${s.default_line_code}` : ""}
+                          Nghỉ — <strong>không tính công</strong>{s.default_line_code ? ` • mở khóa ${s.default_line_code}` : ""}
                         </p>
                       ) : (
-                        <p className="text-[11px] font-semibold text-emerald-700">Đang chọn Trực</p>
+                        <p className="text-[11px] font-semibold text-emerald-700">Đang chọn Trực — tính công</p>
                       )}
                     </div>
 
-                    <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 shrink-0">
+                    <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-0.5 w-full">
                       <button
                         type="button"
-                        onClick={() => setStaffDutyStatus(s.id, true)}
+                        onClick={() => setStaffAttendanceStatus(s.id, "working")}
                         className={cn(
-                          "min-h-9 rounded-lg px-2.5 text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer",
-                          includedInDuty
+                          "min-h-9 rounded-lg px-2 text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer",
+                          attendanceStatus === "working"
                             ? "bg-emerald-600 text-white shadow-2xs"
-                            : "text-slate-600 hover:text-slate-900"
+                            : "text-slate-700 hover:text-slate-950"
                         )}
                       >
-                        <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                        Trực
+                        <UserCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Trực</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => setStaffDutyStatus(s.id, false)}
+                        onClick={() => setStaffAttendanceStatus(s.id, "swapped")}
                         className={cn(
-                          "min-h-9 rounded-lg px-2.5 text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer",
-                          isAbsent
-                            ? "bg-red-600 text-white shadow-2xs"
-                            : "text-slate-600 hover:text-slate-900"
+                          "min-h-9 rounded-lg px-2 text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer",
+                          attendanceStatus === "swapped"
+                            ? "bg-indigo-600 text-white shadow-2xs"
+                            : "text-slate-700 hover:text-slate-950"
                         )}
                       >
-                        <UserX className="h-3.5 w-3.5" aria-hidden="true" />
-                        Nghỉ
+                        <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Đổi ca</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStaffAttendanceStatus(s.id, "absent")}
+                        className={cn(
+                          "min-h-9 rounded-lg px-2 text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer",
+                          attendanceStatus === "absent"
+                            ? "bg-red-600 text-white shadow-2xs"
+                            : "text-slate-700 hover:text-slate-950"
+                        )}
+                      >
+                        <UserX className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Nghỉ</span>
                       </button>
                     </div>
                   </div>

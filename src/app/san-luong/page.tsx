@@ -66,6 +66,10 @@ function formatNumber(n: number): string {
   return new Intl.NumberFormat("vi-VN").format(Math.round(n));
 }
 
+function formatDecimal(n: number): string {
+  return new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(n);
+}
+
 interface QueuedOcrImage {
   id: string;
   file: File;
@@ -108,6 +112,7 @@ const METRIC_BUTTONS: Array<{
 export default function SanLuongPage() {
   const {
     staff,
+    shifts,
     monthlyProductivity,
     productivityBatches,
     commitProductivityBatch,
@@ -129,6 +134,7 @@ export default function SanLuongPage() {
   // Table filter & sort
   const [teamFilter, setTeamFilter] = useState<TeamCode | "ALL">("ALL");
   const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<"total" | "dailyAverage">("total");
   const [sortDesc, setSortDesc] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -187,15 +193,25 @@ export default function SanLuongPage() {
   );
 
   const stats = useMemo(
-    () => aggregateProductivityForMonths(staff, monthlyProductivity, activeMonths, teamFilter, activeMetric),
-    [staff, monthlyProductivity, activeMonths, teamFilter, activeMetric]
+    () => aggregateProductivityForMonths(staff, monthlyProductivity, activeMonths, teamFilter, activeMetric, shifts),
+    [staff, monthlyProductivity, activeMonths, teamFilter, activeMetric, shifts]
   );
 
   const filteredTableRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = stats.rows.filter((r) => (!q ? true : r.staff.full_name.toLowerCase().includes(q)));
-    return sortDesc ? list : [...list].reverse();
-  }, [stats.rows, searchQuery, sortDesc]);
+    const factor = sortDesc ? -1 : 1;
+    return [...list].sort((a, b) => {
+      if (sortBy === "dailyAverage") {
+        const av = a.dailyAverage ?? -1;
+        const bv = b.dailyAverage ?? -1;
+        if (av !== bv) return (av - bv) * factor;
+      } else if (a.total !== b.total) {
+        return (a.total - b.total) * factor;
+      }
+      return a.staff.full_name.localeCompare(b.staff.full_name, "vi");
+    });
+  }, [stats.rows, searchQuery, sortBy, sortDesc]);
 
   const topRankingChartData = useMemo(
     () =>
@@ -495,6 +511,10 @@ export default function SanLuongPage() {
         obj[m.label] = row.monthlyValues[key] ?? 0;
       }
       obj[`Tổng ${PRODUCTIVITY_METRIC_LABELS[activeMetric]}`] = row.total;
+      obj["Số ngày công (Trực + Đổi ca)"] = row.workdays;
+      obj["Số ca Đổi ca"] = row.swappedDays;
+      obj["Số ca Nghỉ"] = row.absentDays;
+      obj["TB sản lượng / ngày"] = row.dailyAverage ?? 0;
       return obj;
     });
 
@@ -746,13 +766,16 @@ export default function SanLuongPage() {
         <Card>
           <CardContent className="p-4 sm:p-5">
             <div className="text-xs font-bold uppercase tracking-wide text-slate-500">
-              Bình quân / nhân sự
+              Bình quân / nhân sự &amp; ngày công
             </div>
             <div className="mt-2 text-2xl sm:text-3xl font-extrabold text-[#0F295C]">
               {formatNumber(stats.averagePerStaff)}
             </div>
-            <div className="mt-1 text-xs font-medium text-slate-500">
-              Trên {stats.rows.length} nhân sự {teamFilter === "ALL" ? "toàn Tổ RTG" : TEAM_LABELS[teamFilter]}
+            <div className="mt-1 text-xs font-semibold text-slate-600">
+              TB / ngày công:{" "}
+              <strong className="text-blue-700">
+                {stats.averageDailyPerStaff !== null ? formatDecimal(stats.averageDailyPerStaff) : "Chưa có dữ liệu công"}
+              </strong>
             </div>
           </CardContent>
         </Card>
@@ -897,6 +920,14 @@ export default function SanLuongPage() {
               ))}
             </div>
 
+            <Button
+              variant={sortBy === "dailyAverage" ? "default" : "outline"}
+              size="sm"
+              onClick={() => setSortBy((prev) => (prev === "total" ? "dailyAverage" : "total"))}
+            >
+              {sortBy === "dailyAverage" ? "Xếp theo TB/ngày" : "Xếp theo Tổng kỳ"}
+            </Button>
+
             <Button variant="outline" size="sm" onClick={() => setSortDesc((v) => !v)}>
               <ArrowDownUp className="h-3.5 w-3.5" aria-hidden="true" />
               {sortDesc ? "Cao → Thấp" : "Thấp → Cao"}
@@ -905,11 +936,44 @@ export default function SanLuongPage() {
         </CardHeader>
 
         <CardContent className="p-0">
+          {/* Portrait Mobile View (< md): Compact zero-horizontal-scroll cards */}
+          <div className="md:hidden divide-y divide-slate-200">
+            {filteredTableRows.map((row, idx) => (
+              <div key={row.staff.id} className="p-3 space-y-1.5 bg-white">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-xs font-bold text-slate-400 w-5 shrink-0">{idx + 1}.</span>
+                    <span className="text-sm font-extrabold text-slate-950 truncate">{row.staff.full_name}</span>
+                    <Badge variant="muted">{TEAM_LABELS[row.staff.team_code]}</Badge>
+                  </div>
+                  <span className="text-sm font-extrabold text-[#0F295C] tabular-nums shrink-0">
+                    {formatNumber(row.total)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 pl-7 text-xs">
+                  <span className="text-slate-600 font-semibold tabular-nums">
+                    Công: <strong className="text-slate-950">{row.workdays}</strong>
+                    {row.swappedDays > 0 && (
+                      <span className="text-indigo-700"> ({row.swappedDays} đổi ca)</span>
+                    )}
+                    {row.absentDays > 0 && (
+                      <span className="text-red-700"> • {row.absentDays} nghỉ</span>
+                    )}
+                  </span>
+                  <span className="rounded-md bg-blue-50 border border-blue-200 px-2 py-0.5 font-extrabold text-[#0F295C] tabular-nums">
+                    TB/ngày: {row.dailyAverage !== null ? formatDecimal(row.dailyAverage) : "—"}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Tablet / PC Full Spreadsheet Table (md+) */}
           <div
             tabIndex={0}
             role="region"
             aria-label="Bảng chi tiết sản lượng theo nhân sự"
-            className="rtg-table-wrapper max-h-[540px]"
+            className="hidden md:block rtg-table-wrapper max-h-[540px]"
           >
             <table className="w-full text-left text-xs sm:text-sm">
               <thead>
@@ -922,8 +986,14 @@ export default function SanLuongPage() {
                       {m.label}
                     </th>
                   ))}
-                  <th className="py-3 px-3 border-b border-slate-200 text-right min-w-28 bg-blue-50/70 text-[#0F295C]">
+                  <th className="py-3 px-3 border-b border-slate-200 text-right min-w-24 bg-blue-50/70 text-[#0F295C]">
                     Tổng kỳ
+                  </th>
+                  <th className="py-3 px-3 border-b border-slate-200 text-right min-w-24 bg-slate-100/80 text-slate-800">
+                    Số công
+                  </th>
+                  <th className="py-3 px-3 border-b border-slate-200 text-right min-w-28 bg-emerald-50/70 text-emerald-900">
+                    TB / ngày
                   </th>
                 </tr>
               </thead>
@@ -948,6 +1018,17 @@ export default function SanLuongPage() {
                     })}
                     <td className="py-2.5 px-3 text-right font-extrabold tabular-nums text-[#0F295C] bg-blue-50/30">
                       {formatNumber(row.total)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-nums text-slate-800 bg-slate-50/60">
+                      <span className="font-extrabold">{row.workdays}</span>
+                      {row.swappedDays > 0 && (
+                        <span className="block text-[10px] font-semibold text-indigo-700">
+                          ({row.swappedDays} đổi ca)
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-extrabold tabular-nums text-emerald-800 bg-emerald-50/30">
+                      {row.dailyAverage !== null ? formatDecimal(row.dailyAverage) : <span className="text-slate-300">—</span>}
                     </td>
                   </tr>
                 ))}

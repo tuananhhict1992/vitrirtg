@@ -1059,6 +1059,7 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
         period_type: input.period_type,
         note: input.note,
         assignments_snapshot: input.assignments_snapshot,
+        attendance_records: input.attendance_records ?? [],
         created_by: session?.id ?? null,
         created_at: now,
       };
@@ -1074,6 +1075,7 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
             period_type: record.period_type,
             note: record.note,
             assignments_snapshot: record.assignments_snapshot,
+            attendance_records: record.attendance_records ?? [],
             created_by: session.id,
             updated_at: now,
           });

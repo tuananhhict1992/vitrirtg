@@ -67,6 +67,9 @@ CREATE TABLE IF NOT EXISTS public.rtg_ops_shifts (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE public.rtg_ops_shifts
+  ADD COLUMN IF NOT EXISTS attendance_records JSONB NOT NULL DEFAULT '[]'::jsonb;
+
 CREATE INDEX IF NOT EXISTS idx_rtg_ops_shifts_date_team ON public.rtg_ops_shifts(shift_date DESC, team_code);
 
 -- ----------------------------------------------------------------------------

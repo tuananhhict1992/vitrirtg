@@ -104,24 +104,20 @@ export function YardLineDetailModal({
     <ModalDialog
       open={open && Boolean(lineCode)}
       onClose={onClose}
-      title={lineCode ? `Chi tiết Container tại Line ${lineCode}` : ""}
-      description={
-        lineCode
-          ? `Hiển thị ${displayedItems.length}/${rawItems.length} container hợp lệ (đã lọc bỏ container ngoài Loadlist).`
-          : ""
-      }
+      title={lineCode ? `Chi tiết Line ${lineCode} (${displayedItems.length} cont)` : ""}
+      description="Đủ 5 cột: BLOCK (S) • LOCATION (T) • ARR_TS (U) • CONTAINERNO (E) • DISCH_PORT (O)."
       className="w-[min(96vw,64rem)]"
     >
       {lineCode && (
-        <div className="space-y-3.5">
+        <div className="space-y-3">
           {/* Vessel switch when both vessels exist */}
           {uploads.vessel1 && uploads.vessel2 && (
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
               {(
                 [
-                  { id: "combined", label: `Gộp cả 2 Tàu (${v1Count + v2Count})` },
-                  { id: "vessel_1", label: `Tàu 1: ${uploads.vessel1.vessel_name} (${v1Count})` },
-                  { id: "vessel_2", label: `Tàu 2: ${uploads.vessel2.vessel_name} (${v2Count})` },
+                  { id: "combined", label: `Gộp (${v1Count + v2Count})` },
+                  { id: "vessel_1", label: `Tàu 1 (${v1Count})` },
+                  { id: "vessel_2", label: `Tàu 2 (${v2Count})` },
                 ] as const
               ).map((tab) => (
                 <button
@@ -129,7 +125,7 @@ export function YardLineDetailModal({
                   type="button"
                   onClick={() => setViewFilter(tab.id)}
                   className={cn(
-                    "min-h-9 rounded-xl border px-3 text-xs font-extrabold transition-colors cursor-pointer",
+                    "min-h-9 rounded-xl border px-2 text-xs font-extrabold transition-colors cursor-pointer truncate",
                     viewFilter === tab.id
                       ? "bg-[#0F295C] text-white border-[#0F295C]"
                       : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
@@ -141,9 +137,9 @@ export function YardLineDetailModal({
             </div>
           )}
 
-          {/* Search & Sort Toolbar */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="relative flex-1">
+          {/* Search & Sort Controls (Zero horizontal overflow on portrait mobile) */}
+          <div className="space-y-2">
+            <div className="relative">
               <Search
                 className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
@@ -152,29 +148,29 @@ export function YardLineDetailModal({
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Tìm nhanh theo Số Container (E) hoặc Cảng dỡ (O)..."
+                placeholder="Tìm Số Container (E) hoặc Cảng dỡ (O)..."
                 className="w-full min-h-10 rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => handleSortClick("location")}
                 className={cn(
-                  "min-h-10 rounded-xl border px-3 text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                  "min-h-10 rounded-xl border px-2.5 sm:px-3 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer",
                   sortField === "location"
                     ? "bg-blue-600 text-white border-blue-600 shadow-2xs"
-                    : "bg-white text-slate-800 border-slate-300 hover:bg-slate-50"
+                    : "bg-white text-slate-900 border-slate-300 hover:bg-slate-50"
                 )}
               >
                 <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Sắp xếp theo Vị trí</span>
+                <span>Xếp Vị trí</span>
                 {sortField === "location" &&
                   (sortDir === "asc" ? (
-                    <ArrowUpNarrowWide className="h-3.5 w-3.5" aria-hidden="true" />
+                    <ArrowUpNarrowWide className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   ) : (
-                    <ArrowDownWideNarrow className="h-3.5 w-3.5" aria-hidden="true" />
+                    <ArrowDownWideNarrow className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   ))}
               </button>
 
@@ -182,27 +178,32 @@ export function YardLineDetailModal({
                 type="button"
                 onClick={() => handleSortClick("time")}
                 className={cn(
-                  "min-h-10 rounded-xl border px-3 text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                  "min-h-10 rounded-xl border px-2.5 sm:px-3 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer",
                   sortField === "time"
                     ? "bg-blue-600 text-white border-blue-600 shadow-2xs"
-                    : "bg-white text-slate-800 border-slate-300 hover:bg-slate-50"
+                    : "bg-white text-slate-900 border-slate-300 hover:bg-slate-50"
                 )}
               >
                 <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>
-                  Sắp xếp theo Thời gian
-                  {sortField === "time" ? (sortDir === "asc" ? " (Cũ→Mới)" : " (Mới→Cũ)") : ""}
+                  Xếp Thời gian
+                  {sortField === "time" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
                 </span>
                 {sortField === "time" &&
                   (sortDir === "asc" ? (
-                    <ArrowUpNarrowWide className="h-3.5 w-3.5" aria-hidden="true" />
+                    <ArrowUpNarrowWide className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   ) : (
-                    <ArrowDownWideNarrow className="h-3.5 w-3.5" aria-hidden="true" />
+                    <ArrowDownWideNarrow className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   ))}
               </button>
 
               {displayedItems.length > 0 && (
-                <Button variant="outline" size="sm" onClick={handleExportLineExcel}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleExportLineExcel}
+                  className="col-span-2 sm:col-span-1 sm:ml-auto"
+                >
                   <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
                   Xuất Excel
                 </Button>
@@ -210,7 +211,7 @@ export function YardLineDetailModal({
             </div>
           </div>
 
-          {/* 5-Column Strict Detail Table: S (BLOCK), T (LOCATION), U (ARR_TS), E (CONTAINERNO), O (DISCH_PORT) */}
+          {/* Content: Zero-Horizontal-Scroll Portrait Cards on Mobile (< md) + 5-Column Table on Tablet/PC (md+) */}
           <div className="rounded-2xl border border-slate-200 overflow-hidden bg-white">
             {displayedItems.length === 0 ? (
               <div className="py-10 text-center text-sm font-semibold text-slate-500">
@@ -219,66 +220,99 @@ export function YardLineDetailModal({
                   : "Không tìm thấy container nào khớp từ khóa tìm kiếm."}
               </div>
             ) : (
-              <div className="max-h-[58vh] overflow-auto">
-                <table className="w-full text-sm text-left border-collapse">
-                  <thead className="sticky top-0 z-10 bg-[#0F295C] text-white text-xs uppercase">
-                    <tr>
-                      <th className="px-3 py-2.5 font-extrabold whitespace-nowrap">
-                        BLOCK <span className="text-blue-200 font-semibold">(S)</span>
-                      </th>
-                      <th className="px-3 py-2.5 font-extrabold whitespace-nowrap">
-                        LOCATION <span className="text-blue-200 font-semibold">(T)</span>
-                      </th>
-                      <th className="px-3 py-2.5 font-extrabold whitespace-nowrap">
-                        ARR_TS <span className="text-blue-200 font-semibold">(U)</span>
-                      </th>
-                      <th className="px-3 py-2.5 font-extrabold whitespace-nowrap">
-                        CONTAINERNO <span className="text-blue-200 font-semibold">(E)</span>
-                      </th>
-                      <th className="px-3 py-2.5 font-extrabold whitespace-nowrap">
-                        DISCH_PORT <span className="text-blue-200 font-semibold">(O)</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {displayedItems.map((item) => (
-                      <tr key={item.id} className="hover:bg-blue-50/50">
-                        <td className="px-3 py-2.5 whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <span className="inline-flex min-w-10 justify-center rounded-md bg-blue-100 px-2 py-0.5 text-xs font-extrabold text-slate-950">
-                              {item.block || "(Trống)"}
+              <>
+                {/* MOBILE PORTRAIT VIEW (< md): Full 5 fields in 2 clean lines, ZERO horizontal swipe */}
+                <div className="md:hidden max-h-[55vh] overflow-y-auto divide-y divide-slate-200">
+                  {displayedItems.map((item) => (
+                    <div key={item.id} className="p-2.5 space-y-1.5 bg-white">
+                      {/* Row 1: BLOCK (S) • LOCATION (T) • CONTAINERNO (E) */}
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="rounded-md bg-[#0F295C] px-1.5 py-0.5 text-[11px] font-extrabold text-white shrink-0">
+                            {item.block || "—"}
+                          </span>
+                          {showVesselBadge && (
+                            <span className="rounded bg-slate-100 border border-slate-300 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-800 shrink-0">
+                              T{item.vessel_slot}
                             </span>
-                            {showVesselBadge && (
-                              <span
-                                className={cn(
-                                  "rounded-full px-2 py-0.5 text-[10px] font-extrabold",
-                                  item.vessel_slot === 1
-                                    ? "bg-sky-100 text-sky-900 border border-sky-300"
-                                    : "bg-purple-100 text-purple-900 border border-purple-300"
-                                )}
-                              >
-                                Tàu {item.vessel_slot}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-xs sm:text-sm font-bold text-slate-950 whitespace-nowrap tabular-nums">
-                          {item.location || "—"}
-                        </td>
-                        <td className="px-3 py-2.5 text-xs sm:text-sm font-semibold text-slate-800 whitespace-nowrap tabular-nums">
-                          {item.arr_ts_display}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-xs sm:text-sm font-extrabold text-[#0F295C] whitespace-nowrap">
+                          )}
+                          <span className="font-mono text-xs font-extrabold text-slate-950 tabular-nums shrink-0">
+                            {item.location || "—"}
+                          </span>
+                        </div>
+                        <span className="font-mono text-xs font-extrabold text-[#0F295C] truncate">
                           {item.container_no || "—"}
-                        </td>
-                        <td className="px-3 py-2.5 text-xs sm:text-sm font-bold text-slate-900 whitespace-nowrap">
+                        </span>
+                      </div>
+
+                      {/* Row 2: ARR_TS (U) • DISCH_PORT (O) */}
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-600 font-semibold tabular-nums">
+                          Hạ bãi: <strong className="text-slate-900">{item.arr_ts_display}</strong>
+                        </span>
+                        <span className="rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 font-extrabold text-slate-900 shrink-0">
                           {item.disch_port || "—"}
-                        </td>
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* TABLET / PC VIEW (md+): Classic 5-Column Table */}
+                <div className="hidden md:block max-h-[58vh] overflow-y-auto">
+                  <table className="w-full text-sm text-left border-collapse">
+                    <thead className="sticky top-0 z-10 bg-[#0F295C] text-white text-xs uppercase">
+                      <tr>
+                        <th className="px-3 py-2.5 font-extrabold whitespace-nowrap">
+                          BLOCK <span className="text-blue-200 font-semibold">(S)</span>
+                        </th>
+                        <th className="px-3 py-2.5 font-extrabold whitespace-nowrap">
+                          LOCATION <span className="text-blue-200 font-semibold">(T)</span>
+                        </th>
+                        <th className="px-3 py-2.5 font-extrabold whitespace-nowrap">
+                          ARR_TS <span className="text-blue-200 font-semibold">(U)</span>
+                        </th>
+                        <th className="px-3 py-2.5 font-extrabold whitespace-nowrap">
+                          CONTAINERNO <span className="text-blue-200 font-semibold">(E)</span>
+                        </th>
+                        <th className="px-3 py-2.5 font-extrabold whitespace-nowrap">
+                          DISCH_PORT <span className="text-blue-200 font-semibold">(O)</span>
+                        </th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {displayedItems.map((item) => (
+                        <tr key={item.id} className="hover:bg-blue-50/40">
+                          <td className="px-3 py-2.5 whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <span className="inline-flex min-w-10 justify-center rounded-md bg-slate-100 border border-slate-300 px-2 py-0.5 text-xs font-extrabold text-slate-950">
+                                {item.block || "(Trống)"}
+                              </span>
+                              {showVesselBadge && (
+                                <span className="rounded-full bg-slate-100 border border-slate-300 px-2 py-0.5 text-[10px] font-extrabold text-slate-800">
+                                  Tàu {item.vessel_slot}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-sm font-bold text-slate-950 whitespace-nowrap tabular-nums">
+                            {item.location || "—"}
+                          </td>
+                          <td className="px-3 py-2.5 text-sm font-semibold text-slate-800 whitespace-nowrap tabular-nums">
+                            {item.arr_ts_display}
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-sm font-extrabold text-[#0F295C] whitespace-nowrap">
+                            {item.container_no || "—"}
+                          </td>
+                          <td className="px-3 py-2.5 text-sm font-bold text-slate-900 whitespace-nowrap">
+                            {item.disch_port || "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
 

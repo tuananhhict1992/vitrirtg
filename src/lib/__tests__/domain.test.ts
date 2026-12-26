@@ -10,6 +10,7 @@ import {
   buildBoardGridBlocks,
   buildProductivityMergePreview,
   computeShiftHistoryStats,
+  computeStaffWorkdaysForMonths,
   generateFairAssignments,
   getActiveDutyRoster,
   getDefaultPeriodType,
@@ -833,5 +834,96 @@ describe("9. Dữ liệu Bãi (2 Tàu): Đọc Excel, lọc AD=Y, chuẩn hóa B
       byTimeAsc.map((x) => x.container_no),
       ["MSCU1234567", "BEAU2061996", "TGHU8888888"]
     );
+  });
+});
+
+describe("10. Điểm danh Trực / Đổi ca / Nghỉ & Sản lượng trung bình theo ngày công", () => {
+  it("Chọn Đổi ca vẫn tính công (nhưng không xếp vào Line Bước 3), chọn Nghỉ không tính công, và tính đúng TB/ngày công", () => {
+    const tuan = SEED_STAFF.find((s) => s.full_name === "Phạm Như Tuấn")!;
+    const tuanAnh = SEED_STAFF.find((s) => s.full_name === "Lê Tuấn Anh")!;
+    const cuong = SEED_STAFF.find((s) => s.full_name === "Lê Ngọc Cường")!;
+
+    // Kiểm tra Bước 2 roster: Cường chọn Đổi ca -> không vào Step 3, mở khóa B12, nhưng isCountedWorkday = true
+    const roster = getActiveDutyRoster({
+      allStaff: SEED_STAFF,
+      presetStaffIds: [],
+      teamCode: "CA_1",
+      shiftDate: "2026-12-21",
+      shiftType: "day",
+      absentStaffIds: new Set([tuanAnh.id]),
+      swappedStaffIds: new Set([cuong.id]),
+      transferredStaffIds: new Set(),
+    });
+
+    const cuongItem = roster.teamRoster.find((r) => r.staff.id === cuong.id)!;
+    assert.equal(cuongItem.attendanceStatus, "swapped");
+    assert.equal(cuongItem.includedInDuty, false);
+    assert.equal(cuongItem.lockedLine, null);
+    assert.equal(cuongItem.isCountedWorkday, true);
+
+    const tuanAnhItem = roster.teamRoster.find((r) => r.staff.id === tuanAnh.id)!;
+    assert.equal(tuanAnhItem.attendanceStatus, "absent");
+    assert.equal(tuanAnhItem.isCountedWorkday, false);
+
+    // 2 ca trong tháng 12/2026:
+    // - Tuấn: Ca 1 Trực, Ca 2 Đổi ca -> 2 công (1 trực + 1 đổi ca)
+    // - Tuấn Anh: Ca 1 Trực, Ca 2 Nghỉ -> 1 công (1 trực + 1 nghỉ)
+    const shifts = [
+      {
+        id: "sh-w1",
+        shift_date: "2026-12-20",
+        team_code: "CA_1" as const,
+        shift_type: "day" as const,
+        period_type: "second_half" as const,
+        note: "",
+        assignments_snapshot: [],
+        attendance_records: [
+          { staff_id: tuan.id, staff_name: tuan.full_name, status: "working" as const },
+          { staff_id: tuanAnh.id, staff_name: tuanAnh.full_name, status: "working" as const },
+        ],
+        created_at: "2026-12-20T06:00:00Z",
+      },
+      {
+        id: "sh-w2",
+        shift_date: "2026-12-21",
+        team_code: "CA_1" as const,
+        shift_type: "day" as const,
+        period_type: "second_half" as const,
+        note: "",
+        assignments_snapshot: [],
+        attendance_records: [
+          { staff_id: tuan.id, staff_name: tuan.full_name, status: "swapped" as const },
+          { staff_id: tuanAnh.id, staff_name: tuanAnh.full_name, status: "absent" as const },
+        ],
+        created_at: "2026-12-21T06:00:00Z",
+      },
+    ];
+
+    const decMonths = getFiscalMonthsForPeriod({
+      fiscalYear: 2027,
+      mode: "month",
+      selectedMonth: { year: 2026, month: 12 },
+    });
+
+    const workdays = computeStaffWorkdaysForMonths(shifts, decMonths);
+    assert.equal(workdays[tuan.id].totalWorkdays, 2);
+    assert.equal(workdays[tuan.id].workingDays, 1);
+    assert.equal(workdays[tuan.id].swappedDays, 1);
+    assert.equal(workdays[tuanAnh.id].totalWorkdays, 1);
+    assert.equal(workdays[tuanAnh.id].absentDays, 1);
+
+    const prodRecords: MonthlyProductivity[] = [
+      { year: 2026, month: 12, staff_id: tuan.id, productivity_value: 600, lift_value: 450, shifting_value: 150 },
+      { year: 2026, month: 12, staff_id: tuanAnh.id, productivity_value: 250, lift_value: 200, shifting_value: 50 },
+    ];
+
+    const agg = aggregateProductivityForMonths(SEED_STAFF, prodRecords, decMonths, "CA_1", "total", shifts);
+    const tuanRow = agg.rows.find((r) => r.staff.id === tuan.id)!;
+    const tuanAnhRow = agg.rows.find((r) => r.staff.id === tuanAnh.id)!;
+
+    assert.equal(tuanRow.workdays, 2);
+    assert.equal(tuanRow.dailyAverage, 300); // 600 / 2 công
+    assert.equal(tuanAnhRow.workdays, 1);
+    assert.equal(tuanAnhRow.dailyAverage, 250); // 250 / 1 công
   });
 });

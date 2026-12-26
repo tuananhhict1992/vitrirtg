@@ -4,6 +4,13 @@ export type PeriodType = "first_half" | "second_half";
 export type VehicleStatus = "active" | "maintenance";
 export type ProductivityMetric = "total" | "lift" | "shifting";
 export type UserRole = "admin" | "user";
+export type AttendanceStatus = "working" | "swapped" | "absent";
+
+export interface ShiftAttendanceRecord {
+  staff_id: string;
+  staff_name?: string;
+  status: AttendanceStatus; // "working" (Trực - tính công), "swapped" (Đổi ca - vẫn tính công), "absent" (Nghỉ - không tính công)
+}
 
 export interface AppAccount {
   id: string;
@@ -73,6 +80,7 @@ export interface ShiftRecord {
   period_type: PeriodType;
   note: string;
   assignments_snapshot: ShiftAssignment[];
+  attendance_records?: ShiftAttendanceRecord[];
   created_by?: string | null;
   created_at: string;
 }
