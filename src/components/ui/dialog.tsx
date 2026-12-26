@@ -88,17 +88,17 @@ export function ModalDialog({
       aria-labelledby={titleId}
       {...({ closedby: "any" } as Record<string, string>)}
       className={cn(
-        "m-auto w-[min(94vw,42rem)] max-h-[90dvh] rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-950/55 backdrop:backdrop-blur-[2px]",
+        "m-auto w-[min(96vw,42rem)] max-h-[90dvh] rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-950/55 backdrop:backdrop-blur-[2px]",
         className
       )}
     >
       <div className="flex max-h-[90dvh] flex-col">
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
-          <div>
-            <h1 id={titleId} className="text-lg font-bold text-slate-900">
+        <div className="flex items-start justify-between gap-2.5 border-b border-slate-200 px-3.5 py-3 sm:px-5 sm:py-4">
+          <div className="min-w-0">
+            <h1 id={titleId} className="text-base sm:text-lg font-bold text-slate-900 leading-snug break-words">
               {title}
             </h1>
-            {description && <p className="mt-0.5 text-sm text-slate-500">{description}</p>}
+            {description && <p className="mt-0.5 text-xs sm:text-sm text-slate-500 leading-snug break-words">{description}</p>}
           </div>
           <button
             type="button"
@@ -109,7 +109,7 @@ export function ModalDialog({
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
-        <div className="overflow-y-auto p-5">{children}</div>
+        <div className="overflow-y-auto overflow-x-hidden p-3.5 sm:p-5">{children}</div>
       </div>
     </dialog>
   );

@@ -842,12 +842,108 @@ function SettingsPageContent() {
                 </div>
               </div>
 
-              {/* Staff Table */}
+              {/* Staff Portrait Mobile Cards (< md): Zero horizontal swipe, full text */}
+              <div className="md:hidden space-y-2">
+                {filteredStaff.length === 0 ? (
+                  <div className="rounded-2xl border border-slate-200 bg-white py-8 text-center text-sm font-medium text-slate-500">
+                    Không có nhân sự nào phù hợp bộ lọc hiện tại.
+                  </div>
+                ) : (
+                  filteredStaff.map((s, idx) => {
+                    const isChecked = selectedStaffIds.has(s.id);
+                    return (
+                      <div
+                        key={s.id}
+                        className={cn(
+                          "rounded-2xl border p-3 space-y-2.5 bg-white",
+                          isChecked ? "border-red-300 bg-red-50/40" : "border-slate-200",
+                          !s.is_active && "opacity-60 bg-slate-50"
+                        )}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <label className="flex items-start gap-2.5 min-w-0 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              aria-label={`Chọn ${s.full_name}`}
+                              checked={isChecked}
+                              onChange={() => toggleSelectStaffRow(s.id)}
+                              className="h-4 w-4 mt-1 rounded border-slate-300 text-red-600 focus:ring-red-600 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-sm font-extrabold text-slate-950 leading-snug break-words">
+                                {idx + 1}. {s.full_name}
+                              </div>
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {!s.is_active && <Badge variant="muted">Đã ẩn</Badge>}
+                                {s.day_shift_only && <Badge variant="warning">Chỉ Ca Ngày</Badge>}
+                                {s.off_weekends && <Badge variant="warning">Nghỉ T7-CN</Badge>}
+                                {s.default_line_code && <Badge variant="navy">Line {s.default_line_code}</Badge>}
+                              </div>
+                            </div>
+                          </label>
+
+                          <select
+                            aria-label={`Đổi ca cho ${s.full_name}`}
+                            value={s.team_code}
+                            onChange={async (e) => {
+                              const nextTeam = e.target.value as TeamCode;
+                              await updateStaff(s.id, { team_code: nextTeam });
+                              showToast(`Đã chuyển ${s.full_name} sang ${TEAM_LABELS[nextTeam]}.`);
+                            }}
+                            className="min-h-9 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold text-[#0F295C] shrink-0"
+                          >
+                            {TEAM_CODES.map((tc) => (
+                              <option key={tc} value={tc}>
+                                {TEAM_LABELS[tc]}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-100">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setEditingStaff({ ...s })}
+                            className="px-2 text-xs"
+                          >
+                            Sửa
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={async () => {
+                              await updateStaff(s.id, { is_active: !s.is_active });
+                              showToast(
+                                s.is_active ? `Đã ẩn nhân sự ${s.full_name}.` : `Đã kích hoạt lại ${s.full_name}.`
+                              );
+                            }}
+                            className="px-2 text-xs"
+                          >
+                            {s.is_active ? "Ẩn" : "Hiện"}
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            aria-label={`Xóa nhân sự ${s.full_name}`}
+                            className="px-2 text-xs border-red-200 text-red-700 hover:bg-red-50"
+                            onClick={() => requestDeleteSingle(s)}
+                          >
+                            Xóa
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Staff Table (Tablet / PC md+) */}
               <div
                 tabIndex={0}
                 role="region"
                 aria-label="Bảng quản lý nhân sự 3 ca"
-                className="rtg-table-wrapper rounded-2xl border border-slate-200 max-h-[540px]"
+                className="hidden md:block rtg-table-wrapper rounded-2xl border border-slate-200 max-h-[540px]"
               >
                 <table className="w-full text-left text-sm">
                   <thead>

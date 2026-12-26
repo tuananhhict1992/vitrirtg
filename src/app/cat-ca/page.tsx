@@ -748,7 +748,7 @@ function ShiftWizardContent() {
           </div>
 
           <div className="min-w-0 flex-1 flex flex-wrap items-center justify-center gap-1.5 px-1">
-            <span className="text-sm sm:text-base font-extrabold truncate text-slate-950">
+            <span className="text-sm sm:text-base font-extrabold leading-snug break-words text-slate-950">
               {left.staff_name}
             </span>
             {refProd && (
@@ -864,7 +864,7 @@ function ShiftWizardContent() {
           </div>
 
           <div className="min-w-0 flex-1 pl-2.5 border-l-2 border-blue-300 space-y-1">
-            <span className="block text-sm font-extrabold truncate text-slate-950">
+            <span className="block text-sm font-extrabold leading-snug break-words text-slate-950">
               {first.staff_name}
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -961,10 +961,10 @@ function ShiftWizardContent() {
           </span>
 
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-start gap-1.5">
               <span
                 className={cn(
-                  "text-sm font-bold truncate",
+                  "text-sm font-bold leading-snug break-words",
                   isMaint
                     ? "text-red-700"
                     : row.staff_id
@@ -975,7 +975,7 @@ function ShiftWizardContent() {
                 {isMaint ? "Đang bảo dưỡng" : row.staff_name || "Chưa bố trí"}
               </span>
               {row.is_locked_default && (
-                <Lock className="h-3.5 w-3.5 shrink-0 text-blue-700" aria-label="Vị trí mặc định đã khóa" />
+                <Lock className="h-3.5 w-3.5 shrink-0 mt-0.5 text-blue-700" aria-label="Vị trí mặc định đã khóa" />
               )}
             </div>
             {isMaint ? (
@@ -1043,13 +1043,13 @@ function ShiftWizardContent() {
         </Link>
       </div>
 
-      {/* 4-Step Progress Indicator */}
-      <ol className="grid grid-cols-4 gap-1.5 sm:gap-2 rounded-2xl bg-white p-2 border border-slate-200 shadow-2xs">
+      {/* 4-Step Progress Indicator (Zero truncation on narrow portrait mobile) */}
+      <ol className="grid grid-cols-4 gap-1 sm:gap-2 rounded-2xl bg-white p-1.5 sm:p-2 border border-slate-200 shadow-2xs">
         {[
-          { num: 1 as const, label: "Thiết lập ca" },
-          { num: 2 as const, label: "Điểm danh" },
-          { num: 3 as const, label: "Bố trí vị trí" },
-          { num: 4 as const, label: "Xem & Xuất PNG" },
+          { num: 1 as const, label: "Thiết lập", desktopLabel: "Thiết lập ca" },
+          { num: 2 as const, label: "Điểm danh", desktopLabel: "Điểm danh" },
+          { num: 3 as const, label: "Bố trí", desktopLabel: "Bố trí vị trí" },
+          { num: 4 as const, label: "Xuất PNG", desktopLabel: "Xem & Xuất PNG" },
         ].map((item) => {
           const isCurrent = step === item.num;
           const isDone = step > item.num;
@@ -1063,7 +1063,7 @@ function ShiftWizardContent() {
                   if (item.num < step) setStep(item.num);
                 }}
                 className={cn(
-                  "w-full rounded-xl px-2 py-2 text-center transition-all cursor-pointer disabled:cursor-default",
+                  "w-full rounded-xl px-1 sm:px-2 py-2 text-center transition-all cursor-pointer disabled:cursor-default leading-tight",
                   isCurrent
                     ? "bg-[#0F295C] text-white shadow-xs"
                     : isDone
@@ -1071,8 +1071,9 @@ function ShiftWizardContent() {
                     : "bg-slate-50 text-slate-400"
                 )}
               >
-                <div className="text-[11px] font-extrabold">Bước {item.num}</div>
-                <div className="text-[11px] sm:text-xs font-bold truncate">{item.label}</div>
+                <div className="text-[10.5px] sm:text-[11px] font-extrabold">Bước {item.num}</div>
+                <div className="text-[11px] sm:hidden font-bold mt-0.5">{item.label}</div>
+                <div className="hidden sm:block text-xs font-bold mt-0.5">{item.desktopLabel}</div>
               </button>
             </li>
           );
@@ -1347,7 +1348,7 @@ function ShiftWizardContent() {
                   </CardTitle>
                   <CardDescription>
                     Trực: <strong>{rosterInfo.teamRoster.filter((r) => r.attendanceStatus === "working").length}</strong> •{" "}
-                    Đổi ca (vẫn tính công):{" "}
+                    Đ.C/T.C (vẫn tính công):{" "}
                     <strong>{rosterInfo.teamRoster.filter((r) => r.attendanceStatus === "swapped").length}</strong> • Nghỉ (không tính công):{" "}
                     <strong>{rosterInfo.teamRoster.filter((r) => r.attendanceStatus === "absent").length}</strong>
                   </CardDescription>
@@ -1393,7 +1394,7 @@ function ShiftWizardContent() {
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span
                           className={cn(
-                            "text-sm font-bold truncate",
+                            "text-sm font-bold leading-snug break-words",
                             isAbsent ? "text-slate-500 line-through" : "text-slate-950"
                           )}
                         >
@@ -1419,7 +1420,7 @@ function ShiftWizardContent() {
                         </p>
                       ) : isSwapped ? (
                         <p className="text-[11px] font-bold text-indigo-800">
-                          Đổi ca — <strong>vẫn tính công</strong>{s.default_line_code ? ` • mở khóa ${s.default_line_code}` : ""}
+                          Đ.C/T.C — <strong>vẫn tính công</strong>{s.default_line_code ? ` • mở khóa ${s.default_line_code}` : ""}
                         </p>
                       ) : isAbsent ? (
                         <p className="text-[11px] font-bold text-red-700">
@@ -1435,7 +1436,7 @@ function ShiftWizardContent() {
                         type="button"
                         onClick={() => setStaffAttendanceStatus(s.id, "working")}
                         className={cn(
-                          "min-h-9 rounded-lg px-2 text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer",
+                          "min-h-10 rounded-lg px-1.5 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer",
                           attendanceStatus === "working"
                             ? "bg-emerald-600 text-white shadow-2xs"
                             : "text-slate-700 hover:text-slate-950"
@@ -1448,20 +1449,20 @@ function ShiftWizardContent() {
                         type="button"
                         onClick={() => setStaffAttendanceStatus(s.id, "swapped")}
                         className={cn(
-                          "min-h-9 rounded-lg px-2 text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer",
+                          "min-h-10 rounded-lg px-1.5 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer",
                           attendanceStatus === "swapped"
                             ? "bg-indigo-600 text-white shadow-2xs"
                             : "text-slate-700 hover:text-slate-950"
                         )}
                       >
                         <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>Đổi ca</span>
+                        <span>Đ.C/T.C</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setStaffAttendanceStatus(s.id, "absent")}
                         className={cn(
-                          "min-h-9 rounded-lg px-2 text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer",
+                          "min-h-10 rounded-lg px-1.5 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer",
                           attendanceStatus === "absent"
                             ? "bg-red-600 text-white shadow-2xs"
                             : "text-slate-700 hover:text-slate-950"

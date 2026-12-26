@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { toPng } from "html-to-image";
 import * as XLSX from "xlsx";
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Clock, FileSpreadsheet, MapPin, Search } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Clock, FileSpreadsheet, Image as ImageIcon, MapPin, Search } from "lucide-react";
 import {
   getContainersForLine,
   sortYardContainers,
@@ -12,6 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 import { ModalDialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { YardLineDetailExportBoard } from "@/components/yard-export-board";
 import type { YardUploadsState, YardViewFilter } from "@/types/rtg";
 
 interface YardLineDetailModalProps {
@@ -33,6 +35,9 @@ export function YardLineDetailModal({
   const [sortField, setSortField] = useState<YardSortField>("location");
   const [sortDir, setSortDir] = useState<YardSortDir>("asc");
   const [query, setQuery] = useState("");
+  const [exportingPng, setExportingPng] = useState(false);
+  const [renderOffscreenBoard, setRenderOffscreenBoard] = useState(false);
+  const exportLineRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -98,6 +103,29 @@ export function YardLineDetailModal({
     XLSX.writeFile(wb, `DuLieuBai_${lineCode.replace(/[^A-Z0-9]/gi, "") || "Khac"}.xlsx`);
   }
 
+  async function handleExportLinePng() {
+    if (!lineCode || displayedItems.length === 0) return;
+    setExportingPng(true);
+    setRenderOffscreenBoard(true);
+    // Allow React to mount the offscreen export board before capturing
+    await new Promise((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
+    try {
+      if (!exportLineRef.current) return;
+      const dataUrl = await toPng(exportLineRef.current, {
+        cacheBust: true,
+        pixelRatio: 2,
+        backgroundColor: "#EEF3FA",
+      });
+      const link = document.createElement("a");
+      link.download = `ChiTiet_Line_${lineCode.replace(/[^A-Z0-9]/gi, "") || "Khac"}.png`;
+      link.href = dataUrl;
+      link.click();
+    } finally {
+      setRenderOffscreenBoard(false);
+      setExportingPng(false);
+    }
+  }
+
   const showVesselBadge = viewFilter === "combined" && Boolean(uploads.vessel1 && uploads.vessel2);
 
   return (
@@ -115,9 +143,9 @@ export function YardLineDetailModal({
             <div className="grid grid-cols-3 gap-1.5">
               {(
                 [
-                  { id: "combined", label: `Gộp (${v1Count + v2Count})` },
-                  { id: "vessel_1", label: `Tàu 1 (${v1Count})` },
-                  { id: "vessel_2", label: `Tàu 2 (${v2Count})` },
+                  { id: "combined", label: "Gộp", count: v1Count + v2Count },
+                  { id: "vessel_1", label: "Tàu 1", count: v1Count },
+                  { id: "vessel_2", label: "Tàu 2", count: v2Count },
                 ] as const
               ).map((tab) => (
                 <button
@@ -125,19 +153,20 @@ export function YardLineDetailModal({
                   type="button"
                   onClick={() => setViewFilter(tab.id)}
                   className={cn(
-                    "min-h-9 rounded-xl border px-2 text-xs font-extrabold transition-colors cursor-pointer truncate",
+                    "min-h-10 rounded-xl border px-1.5 py-1 text-xs font-extrabold transition-colors cursor-pointer flex flex-col sm:flex-row items-center justify-center sm:gap-1 leading-tight",
                     viewFilter === tab.id
                       ? "bg-[#0F295C] text-white border-[#0F295C]"
                       : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                   )}
                 >
-                  {tab.label}
+                  <span>{tab.label}</span>
+                  <span className="tabular-nums">({tab.count})</span>
                 </button>
               ))}
             </div>
           )}
 
-          {/* Search & Sort Controls (Zero horizontal overflow on portrait mobile) */}
+          {/* Search & Sort & Export Controls (Zero horizontal overflow on portrait mobile) */}
           <div className="space-y-2">
             <div className="relative">
               <Search
@@ -186,27 +215,32 @@ export function YardLineDetailModal({
               >
                 <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>
-                  Xếp Thời gian
-                  {sortField === "time" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
+                  Xếp Thời gian{sortField === "time" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
                 </span>
-                {sortField === "time" &&
-                  (sortDir === "asc" ? (
-                    <ArrowUpNarrowWide className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <ArrowDownWideNarrow className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  ))}
               </button>
 
               {displayedItems.length > 0 && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleExportLineExcel}
-                  className="col-span-2 sm:col-span-1 sm:ml-auto"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
-                  Xuất Excel
-                </Button>
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={exportingPng}
+                    onClick={() => void handleExportLinePng()}
+                    className="min-h-10"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5 text-blue-600 shrink-0" aria-hidden="true" />
+                    <span>{exportingPng ? "Đang xuất..." : "Xuất ảnh PNG"}</span>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleExportLineExcel}
+                    className="min-h-10"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
+                    <span>Xuất Excel</span>
+                  </Button>
+                </>
               )}
             </div>
           </div>
@@ -221,13 +255,13 @@ export function YardLineDetailModal({
               </div>
             ) : (
               <>
-                {/* MOBILE PORTRAIT VIEW (< md): Full 5 fields in 2 clean lines, ZERO horizontal swipe */}
+                {/* MOBILE PORTRAIT VIEW (< md): Full 5 fields with ZERO truncation & ZERO horizontal swipe */}
                 <div className="md:hidden max-h-[55vh] overflow-y-auto divide-y divide-slate-200">
                   {displayedItems.map((item) => (
                     <div key={item.id} className="p-2.5 space-y-1.5 bg-white">
                       {/* Row 1: BLOCK (S) • LOCATION (T) • CONTAINERNO (E) */}
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                        <div className="flex items-center gap-1.5">
                           <span className="rounded-md bg-[#0F295C] px-1.5 py-0.5 text-[11px] font-extrabold text-white shrink-0">
                             {item.block || "—"}
                           </span>
@@ -236,21 +270,21 @@ export function YardLineDetailModal({
                               T{item.vessel_slot}
                             </span>
                           )}
-                          <span className="font-mono text-xs font-extrabold text-slate-950 tabular-nums shrink-0">
+                          <span className="font-mono text-xs font-extrabold text-slate-950 tabular-nums">
                             {item.location || "—"}
                           </span>
                         </div>
-                        <span className="font-mono text-xs font-extrabold text-[#0F295C] truncate">
+                        <span className="font-mono text-xs font-extrabold text-[#0F295C] break-all">
                           {item.container_no || "—"}
                         </span>
                       </div>
 
                       {/* Row 2: ARR_TS (U) • DISCH_PORT (O) */}
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px]">
                         <span className="text-slate-600 font-semibold tabular-nums">
                           Hạ bãi: <strong className="text-slate-900">{item.arr_ts_display}</strong>
                         </span>
-                        <span className="rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 font-extrabold text-slate-900 shrink-0">
+                        <span className="rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 font-extrabold text-slate-900">
                           {item.disch_port || "—"}
                         </span>
                       </div>
@@ -319,6 +353,24 @@ export function YardLineDetailModal({
           <div className="flex justify-end">
             <Button onClick={onClose}>Đóng</Button>
           </div>
+        </div>
+      )}
+
+      {/* Hidden offscreen board mounted only during PNG capture */}
+      {renderOffscreenBoard && lineCode && (
+        <div
+          aria-hidden="true"
+          style={{ position: "fixed", left: "-9999px", top: 0, pointerEvents: "none" }}
+        >
+          <YardLineDetailExportBoard
+            ref={exportLineRef}
+            lineCode={lineCode}
+            items={displayedItems}
+            showVesselBadge={showVesselBadge}
+            subtitle={`Sắp xếp theo ${sortField === "location" ? "Vị trí (LOCATION)" : "Thời gian (ARR_TS)"} ${
+              sortDir === "asc" ? "tăng dần" : "giảm dần"
+            }`}
+          />
         </div>
       )}
     </ModalDialog>

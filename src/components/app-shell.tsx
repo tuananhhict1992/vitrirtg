@@ -28,7 +28,7 @@ const NAV_ITEMS = [
   { href: "/", label: "Trang chủ", mobileLabel: "Trang chủ", icon: Home },
   { href: "/cat-ca", label: "Cắt Ca", mobileLabel: "Cắt ca", icon: CalendarCheck2 },
   { href: "/lich-su", label: "Lịch sử Ca", mobileLabel: "Lịch sử", icon: History },
-  { href: "/du-lieu-bai", label: "Dữ liệu Bãi (2 Tàu)", mobileLabel: "Dữ liệu bãi", icon: Layers },
+  { href: "/du-lieu-bai", label: "Dữ liệu Bãi (2 Tàu)", mobileLabel: "Bãi", icon: Layers },
   { href: "/san-luong", label: "Thống kê Sản lượng", mobileLabel: "Sản lượng", icon: BarChart3 },
   { href: "/cai-dat", label: "Cài đặt Hệ thống", mobileLabel: "Cài đặt", icon: Settings },
 ];
@@ -320,7 +320,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 py-4 sm:px-6 sm:py-6 pb-24 lg:pb-8">
+        <main className="flex-1 w-full max-w-7xl mx-auto px-3 py-3.5 sm:px-6 sm:py-6 pb-24 lg:pb-8 overflow-x-clip">
           {children}
         </main>
       </div>
@@ -341,11 +341,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 href={item.href}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11px] font-bold transition-colors",
+                  "flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 px-0.5 text-[10.5px] leading-tight font-bold text-center transition-colors",
                   active ? "text-blue-700 bg-blue-50/80" : "text-slate-500 hover:text-slate-800"
                 )}
               >
-                <Icon className="h-5 w-5" aria-hidden="true" />
+                <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
                 <span>{item.mobileLabel}</span>
               </Link>
             );

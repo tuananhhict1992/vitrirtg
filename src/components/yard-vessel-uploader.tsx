@@ -90,9 +90,9 @@ export function YardVesselUploaderGrid({
         )}
       >
         <div className={cn("px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2", accentHeader)}>
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <Ship className="h-5 w-5 shrink-0" aria-hidden="true" />
-            <span className="text-sm sm:text-base font-extrabold truncate">Tàu {slot}</span>
+            <span className="text-sm sm:text-base font-extrabold">Tàu {slot}</span>
             {data ? (
               <Badge variant={slot === 1 ? "default" : "dc"}>
                 {data.containers.length} cont
@@ -148,13 +148,13 @@ export function YardVesselUploaderGrid({
 
           {data ? (
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1.5 text-xs">
-              <div className="flex items-center gap-1.5 font-extrabold text-emerald-800">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
-                <span className="truncate">{data.vessel_name}</span>
+              <div className="flex items-start gap-1.5 font-extrabold text-emerald-800">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+                <span className="break-words">{data.vessel_name}</span>
               </div>
-              <div className="flex items-center gap-1.5 text-slate-600 truncate">
-                <FileSpreadsheet className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
-                <span className="truncate">{data.file_name}</span>
+              <div className="flex items-start gap-1.5 text-slate-600">
+                <FileSpreadsheet className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <span className="break-all">{data.file_name}</span>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700 font-semibold pt-0.5">
                 <span>

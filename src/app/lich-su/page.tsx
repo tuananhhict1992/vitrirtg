@@ -552,13 +552,70 @@ export default function LichSuPage() {
                   )}
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-left">
-                    <thead className="bg-slate-50 text-xs uppercase text-slate-600 border-b border-slate-200">
-                      <tr>
-                        <th className="px-3.5 py-3 font-extrabold w-12 text-center">STT</th>
-                        <th className="px-3.5 py-3 font-extrabold">Họ và tên</th>
-                        <th className="px-3.5 py-3 font-extrabold text-center">Tổng lần</th>
+                <>
+                  {/* Portrait Mobile View (< md): Zero horizontal swipe, full text */}
+                  <div className="md:hidden divide-y divide-slate-200">
+                    {displayedDualLineRows.map((row, idx) => (
+                      <div key={row.staff_id} className="p-3 space-y-2 bg-white">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                            <span className="text-xs font-bold text-slate-500">{idx + 1}.</span>
+                            <span className="text-sm font-extrabold text-slate-950 break-words leading-snug">
+                              {row.full_name}
+                            </span>
+                            {row.team_code && (
+                              <Badge variant="muted">{TEAM_LABELS[row.team_code]}</Badge>
+                            )}
+                          </div>
+                          <span
+                            className={cn(
+                              "inline-flex min-w-9 justify-center rounded-full px-2.5 py-0.5 text-xs font-extrabold shrink-0",
+                              row.total_count > 0 ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-500"
+                            )}
+                          >
+                            {row.total_count} lần
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-700">
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5">
+                            Dọc: <strong className="text-slate-950">{row.vertical_count}</strong>
+                          </span>
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5">
+                            Ngang: <strong className="text-slate-950">{row.horizontal_count}</strong>
+                          </span>
+                        </div>
+                        {row.entries.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {row.entries.slice(0, 4).map((e, eIdx) => (
+                              <span
+                                key={`${e.shift_id}-${e.pair_label}-${eIdx}`}
+                                className="inline-flex items-center gap-1 rounded-lg bg-slate-50 border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-800"
+                              >
+                                <span>{formatDateDDMMYYYY(e.shift_date)}</span>
+                                <span className="text-slate-400">•</span>
+                                <span>{e.shift_type === "day" ? "Ngày" : "Đêm"}</span>
+                                <span className="font-extrabold text-blue-700">{e.pair_label}</span>
+                              </span>
+                            ))}
+                            {row.entries.length > 4 && (
+                              <span className="text-[11px] font-bold text-slate-500 self-center">
+                                +{row.entries.length - 4} lần khác
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Tablet / PC Table (md+) */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-sm text-left">
+                      <thead className="bg-slate-50 text-xs uppercase text-slate-600 border-b border-slate-200">
+                        <tr>
+                          <th className="px-3.5 py-3 font-extrabold w-12 text-center">STT</th>
+                          <th className="px-3.5 py-3 font-extrabold">Họ và tên</th>
+                          <th className="px-3.5 py-3 font-extrabold text-center">Tổng lần</th>
                         <th className="px-3.5 py-3 font-extrabold text-center">Trực 2 line (dọc)</th>
                         <th className="px-3.5 py-3 font-extrabold text-center">PT chạy 2 line (ngang)</th>
                         <th className="px-3.5 py-3 font-extrabold">Chi tiết các ca gần nhất</th>
@@ -623,6 +680,7 @@ export default function LichSuPage() {
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </CardContent>
           </Card>
@@ -687,13 +745,70 @@ export default function LichSuPage() {
                   )}
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-left">
-                    <thead className="bg-slate-50 text-xs uppercase text-slate-600 border-b border-slate-200">
-                      <tr>
-                        <th className="px-3.5 py-3 font-extrabold w-12 text-center">STT</th>
-                        <th className="px-3.5 py-3 font-extrabold">Họ và tên</th>
-                        <th className="px-3.5 py-3 font-extrabold text-center">Tổng B11/B12</th>
+                <>
+                  {/* Portrait Mobile View (< md): Zero horizontal swipe, full text */}
+                  <div className="md:hidden divide-y divide-slate-200">
+                    {displayedB11B12Rows.map((row, idx) => (
+                      <div key={row.staff_id} className="p-3 space-y-2 bg-white">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                            <span className="text-xs font-bold text-slate-500">{idx + 1}.</span>
+                            <span className="text-sm font-extrabold text-slate-950 break-words leading-snug">
+                              {row.full_name}
+                            </span>
+                            {row.team_code && (
+                              <Badge variant="muted">{TEAM_LABELS[row.team_code]}</Badge>
+                            )}
+                          </div>
+                          <span
+                            className={cn(
+                              "inline-flex min-w-9 justify-center rounded-full px-2.5 py-0.5 text-xs font-extrabold shrink-0",
+                              row.total_count > 0 ? "bg-emerald-600 text-white" : "bg-slate-100 text-slate-500"
+                            )}
+                          >
+                            {row.total_count} lần
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+                          <span className="rounded-md bg-blue-100 px-2 py-0.5 font-extrabold text-blue-900">
+                            B11: {row.b11_count}
+                          </span>
+                          <span className="rounded-md bg-indigo-100 px-2 py-0.5 font-extrabold text-indigo-900">
+                            B12: {row.b12_count}
+                          </span>
+                        </div>
+                        {row.entries.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {row.entries.slice(0, 4).map((e, eIdx) => (
+                              <span
+                                key={`${e.shift_id}-${e.line_code}-${eIdx}`}
+                                className="inline-flex items-center gap-1 rounded-lg bg-slate-50 border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-800"
+                              >
+                                <span>{formatDateDDMMYYYY(e.shift_date)}</span>
+                                <span className="text-slate-400">•</span>
+                                <span>{e.shift_type === "day" ? "Ngày" : "Đêm"}</span>
+                                <span className="font-extrabold text-emerald-700">{e.line_code}</span>
+                              </span>
+                            ))}
+                            {row.entries.length > 4 && (
+                              <span className="text-[11px] font-bold text-slate-500 self-center">
+                                +{row.entries.length - 4} lần khác
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Tablet / PC Table (md+) */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-sm text-left">
+                      <thead className="bg-slate-50 text-xs uppercase text-slate-600 border-b border-slate-200">
+                        <tr>
+                          <th className="px-3.5 py-3 font-extrabold w-12 text-center">STT</th>
+                          <th className="px-3.5 py-3 font-extrabold">Họ và tên</th>
+                          <th className="px-3.5 py-3 font-extrabold text-center">Tổng B11/B12</th>
                         <th className="px-3.5 py-3 font-extrabold text-center">Số lần B11</th>
                         <th className="px-3.5 py-3 font-extrabold text-center">Số lần B12</th>
                         <th className="px-3.5 py-3 font-extrabold">Chi tiết các ca gần nhất</th>
@@ -762,6 +877,7 @@ export default function LichSuPage() {
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </CardContent>
           </Card>

@@ -511,8 +511,8 @@ export default function SanLuongPage() {
         obj[m.label] = row.monthlyValues[key] ?? 0;
       }
       obj[`Tổng ${PRODUCTIVITY_METRIC_LABELS[activeMetric]}`] = row.total;
-      obj["Số ngày công (Trực + Đổi ca)"] = row.workdays;
-      obj["Số ca Đổi ca"] = row.swappedDays;
+      obj["Số ngày công (Trực + Đ.C/T.C)"] = row.workdays;
+      obj["Số ca Đ.C/T.C"] = row.swappedDays;
       obj["Số ca Nghỉ"] = row.absentDays;
       obj["TB sản lượng / ngày"] = row.dailyAverage ?? 0;
       return obj;
@@ -786,7 +786,7 @@ export default function SanLuongPage() {
               <Award className="h-4 w-4" aria-hidden="true" />
               Dẫn đầu ({PRODUCTIVITY_METRIC_LABELS[activeMetric]})
             </div>
-            <div className="mt-2 text-base sm:text-lg font-extrabold text-slate-900 truncate">
+            <div className="mt-2 text-base sm:text-lg font-extrabold text-slate-900 leading-snug break-words">
               {stats.topStaff ? stats.topStaff.staff.full_name : "Chưa có dữ liệu"}
             </div>
             <div className="mt-1 flex items-center gap-2">
@@ -936,25 +936,27 @@ export default function SanLuongPage() {
         </CardHeader>
 
         <CardContent className="p-0">
-          {/* Portrait Mobile View (< md): Compact zero-horizontal-scroll cards */}
+          {/* Portrait Mobile View (< md): Compact zero-horizontal-scroll cards, ZERO text truncation */}
           <div className="md:hidden divide-y divide-slate-200">
             {filteredTableRows.map((row, idx) => (
               <div key={row.staff.id} className="p-3 space-y-1.5 bg-white">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-xs font-bold text-slate-400 w-5 shrink-0">{idx + 1}.</span>
-                    <span className="text-sm font-extrabold text-slate-950 truncate">{row.staff.full_name}</span>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                    <span className="text-xs font-bold text-slate-400">{idx + 1}.</span>
+                    <span className="text-sm font-extrabold text-slate-950 leading-snug break-words">
+                      {row.staff.full_name}
+                    </span>
                     <Badge variant="muted">{TEAM_LABELS[row.staff.team_code]}</Badge>
                   </div>
                   <span className="text-sm font-extrabold text-[#0F295C] tabular-nums shrink-0">
                     {formatNumber(row.total)}
                   </span>
                 </div>
-                <div className="flex items-center justify-between gap-2 pl-7 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-slate-600 font-semibold tabular-nums">
                     Công: <strong className="text-slate-950">{row.workdays}</strong>
                     {row.swappedDays > 0 && (
-                      <span className="text-indigo-700"> ({row.swappedDays} đổi ca)</span>
+                      <span className="text-indigo-700"> ({row.swappedDays} Đ.C/T.C)</span>
                     )}
                     {row.absentDays > 0 && (
                       <span className="text-red-700"> • {row.absentDays} nghỉ</span>
@@ -1023,7 +1025,7 @@ export default function SanLuongPage() {
                       <span className="font-extrabold">{row.workdays}</span>
                       {row.swappedDays > 0 && (
                         <span className="block text-[10px] font-semibold text-indigo-700">
-                          ({row.swappedDays} đổi ca)
+                          ({row.swappedDays} Đ.C/T.C)
                         </span>
                       )}
                     </td>
