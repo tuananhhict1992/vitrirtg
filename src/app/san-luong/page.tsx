@@ -826,28 +826,85 @@ export default function SanLuongPage() {
             </CardTitle>
             <CardDescription>Xếp hạng từ cao xuống thấp theo kỳ đang lọc</CardDescription>
           </CardHeader>
-          <CardContent className="h-72 sm:h-80 pt-2">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={topRankingChartData}
-                layout="vertical"
-                margin={{ top: 4, right: 16, left: 4, bottom: 4 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                <XAxis type="number" tick={{ fontSize: 11, fill: "#475569" }} />
-                <YAxis
-                  type="category"
-                  dataKey="name"
-                  width={120}
-                  tick={{ fontSize: 11, fill: "#0F172A", fontWeight: 600 }}
-                />
-                <Tooltip
-                  formatter={(value: number) => [formatNumber(value), PRODUCTIVITY_METRIC_LABELS[activeMetric]]}
-                  contentStyle={{ borderRadius: 12, borderColor: "#CBD5E1" }}
-                />
-                <Bar dataKey="total" fill={activeBarColor} radius={[0, 6, 6, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <CardContent className="pt-2">
+            {topRankingChartData.length === 0 ? (
+              <div className="py-10 text-center text-sm font-medium text-slate-500">
+                Chưa có dữ liệu sản lượng trong kỳ này.
+              </div>
+            ) : (
+              <>
+                {/* Mobile Portrait View (< md): Full 12 names + proportional bars, ZERO skipped or clipped names */}
+                <div className="md:hidden space-y-2.5">
+                  {(() => {
+                    const maxVal = Math.max(...topRankingChartData.map((d) => d.total), 1);
+                    return topRankingChartData.map((item, idx) => {
+                      const pct = Math.max(4, Math.round((item.total / maxVal) * 100));
+                      return (
+                        <div key={`${item.name}-${idx}`} className="space-y-1">
+                          <div className="flex items-start justify-between gap-2 text-xs">
+                            <div className="flex items-start gap-1.5 min-w-0">
+                              <span
+                                className={cn(
+                                  "inline-flex h-5 min-w-5 items-center justify-center rounded-md px-1 text-[11px] font-extrabold shrink-0",
+                                  idx === 0
+                                    ? "bg-amber-400 text-slate-950"
+                                    : idx < 3
+                                    ? "bg-[#0F295C] text-white"
+                                    : "bg-slate-100 text-slate-700"
+                                )}
+                              >
+                                {idx + 1}
+                              </span>
+                              <span className="font-bold text-slate-950 leading-snug break-words">
+                                {item.name}
+                              </span>
+                              <span className="text-[10.5px] font-semibold text-slate-500 shrink-0 mt-0.5">
+                                ({item.team})
+                              </span>
+                            </div>
+                            <span className="font-extrabold text-[#0F295C] tabular-nums shrink-0">
+                              {formatNumber(item.total)}
+                            </span>
+                          </div>
+                          <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              className="h-full rounded-full transition-all"
+                              style={{ width: `${pct}%`, backgroundColor: activeBarColor }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+
+                {/* Tablet / PC View (md+): Recharts BarChart with interval={0} & wide YAxis so all 12 names show in full */}
+                <div className="hidden md:block h-[400px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={topRankingChartData}
+                      layout="vertical"
+                      margin={{ top: 4, right: 20, left: 8, bottom: 4 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis type="number" tick={{ fontSize: 11, fill: "#475569" }} />
+                      <YAxis
+                        type="category"
+                        dataKey="name"
+                        interval={0}
+                        width={165}
+                        tick={{ fontSize: 12, fill: "#0F172A", fontWeight: 600 }}
+                      />
+                      <Tooltip
+                        formatter={(value: number) => [formatNumber(value), PRODUCTIVITY_METRIC_LABELS[activeMetric]]}
+                        contentStyle={{ borderRadius: 12, borderColor: "#CBD5E1" }}
+                      />
+                      <Bar dataKey="total" fill={activeBarColor} radius={[0, 6, 6, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </>
+            )}
           </CardContent>
         </Card>
 
