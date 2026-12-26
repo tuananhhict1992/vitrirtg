@@ -16,6 +16,7 @@ import {
   Download,
   Edit3,
   History,
+  Layers,
   Link2,
   Lock,
   Moon,
@@ -51,7 +52,10 @@ import { Badge } from "@/components/ui/badge";
 import { ModalDialog } from "@/components/ui/dialog";
 import { ScaledBoardPreview } from "@/components/scaled-board-preview";
 import { RichNoteEditor } from "@/components/rich-note-editor";
+import { YardLineDetailModal } from "@/components/yard-line-detail-modal";
+import { YardVesselUploaderGrid } from "@/components/yard-vessel-uploader";
 import { extractPlainTextFromNote } from "@/lib/note-format";
+import { getYardDensityTone, summarizeYardUploads } from "@/lib/yard-parser";
 import type { BoardGridBlock } from "@/lib/domain";
 import type { FatigueWarning, PeriodType, ShiftAssignment, ShiftType, TeamCode } from "@/types/rtg";
 
@@ -85,6 +89,7 @@ function ShiftWizardContent() {
     shifts,
     monthlyProductivity,
     shiftNoteSettings,
+    yardUploads,
     saveShift,
   } = useRtgStore();
 
@@ -108,6 +113,55 @@ function ShiftWizardContent() {
 
   // Step 3 state
   const [assignments, setAssignments] = useState<ShiftAssignment[]>([]);
+  const [yardUploadModalOpen, setYardUploadModalOpen] = useState(false);
+  const [yardDetailLineCode, setYardDetailLineCode] = useState<string | null>(null);
+
+  const yardSummary = useMemo(
+    () => summarizeYardUploads(yardUploads, "combined"),
+    [yardUploads]
+  );
+
+  function renderYardCountBadge(lineCode: string) {
+    if (!yardSummary.hasAnyData) return null;
+    const info = yardSummary.standardLines[lineCode];
+    const total = info?.totalCount ?? 0;
+    const v1 = info?.vessel1Count ?? 0;
+    const v2 = info?.vessel2Count ?? 0;
+    const hasBoth = yardSummary.hasVessel1 && yardSummary.hasVessel2;
+    const tone = getYardDensityTone(total);
+
+    const toneClass =
+      total === 0
+        ? "bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200"
+        : tone === "high"
+        ? "bg-red-100 border-red-400 text-slate-950 hover:bg-red-200"
+        : tone === "medium"
+        ? "bg-amber-100 border-amber-400 text-slate-950 hover:bg-amber-200"
+        : "bg-sky-100 border-sky-300 text-slate-950 hover:bg-sky-200";
+
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setYardDetailLineCode(lineCode);
+        }}
+        title={`Xem bảng chi tiết 5 cột của Line ${lineCode}`}
+        className={cn(
+          "inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-extrabold whitespace-nowrap transition-colors cursor-pointer tabular-nums",
+          toneClass
+        )}
+      >
+        {hasBoth ? (
+          <span>
+            T1: {v1} | T2: {v2}
+          </span>
+        ) : (
+          <span>{total} cont</span>
+        )}
+      </button>
+    );
+  }
   const [autoSeed, setAutoSeed] = useState(0);
   const [fatigueWarnings, setFatigueWarnings] = useState<FatigueWarning[]>([]);
   const [selectedSwapLine, setSelectedSwapLine] = useState<string | null>(null);
@@ -644,6 +698,7 @@ function ShiftWizardContent() {
             <span className="h-9 w-11 rounded-lg bg-amber-100 border border-amber-200 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center">
               {left.vehicle_code}
             </span>
+            {renderYardCountBadge(left.line_code)}
           </div>
 
           <div className="min-w-0 flex-1 flex flex-wrap items-center justify-center gap-1.5 px-1">
@@ -667,6 +722,7 @@ function ShiftWizardContent() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0 ml-auto sm:ml-0">
+            {renderYardCountBadge(right.line_code)}
             <button
               type="button"
               onClick={(e) => handleTogglePairHighlight(left.line_code, right.line_code, e)}
@@ -756,6 +812,7 @@ function ShiftWizardContent() {
                 <span className="h-8 w-11 shrink-0 rounded-lg bg-amber-100 border border-amber-200 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center">
                   {item.vehicle_code}
                 </span>
+                {renderYardCountBadge(item.line_code)}
               </div>
             ))}
           </div>
@@ -888,6 +945,7 @@ function ShiftWizardContent() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {renderYardCountBadge(code)}
           {row.is_transferred && !isMaint && (
             <span className="rounded-full px-2.5 py-0.5 text-[11px] font-extrabold border whitespace-nowrap bg-purple-100 text-slate-950 border-purple-300">
               {row.transfer_team_code ? TEAM_LABELS[row.transfer_team_code] : "Ca khác"}
@@ -1375,6 +1433,15 @@ function ShiftWizardContent() {
                 <Sparkles className="h-4 w-4" aria-hidden="true" />
                 Gợi ý xoay vòng công bằng
               </Button>
+              <Button variant="outline" size="sm" onClick={() => setYardUploadModalOpen(true)}>
+                <Layers className="h-4 w-4 text-indigo-600" aria-hidden="true" />
+                Nạp/Xem Dữ liệu Bãi
+                {yardSummary.hasAnyData && (
+                  <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-900">
+                    {yardSummary.combinedTotal}
+                  </span>
+                )}
+              </Button>
               {selectedSwapLine && (
                 <div className="inline-flex items-center gap-2 rounded-xl bg-blue-600 text-white px-3 py-2 text-xs font-bold">
                   <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
@@ -1390,7 +1457,7 @@ function ShiftWizardContent() {
               )}
             </div>
             <p className="text-xs text-slate-500 font-medium">
-              Mẹo: Chạm 2 dòng để <strong>đổi chỗ</strong> • Số <strong>SL {latestMonthProductivity.monthLabel}</strong> hiển thị để tham khảo cân bằng vị trí (<strong>không in ra file ảnh PNG</strong>).
+              Mẹo: Chạm 2 dòng để <strong>đổi chỗ</strong> • Số <strong>SL {latestMonthProductivity.monthLabel}</strong> &amp; <strong>số cont bãi</strong> chỉ để tham khảo ở Bước 3 (<strong>ẩn hoàn toàn khi xuất ảnh PNG</strong>).
             </p>
           </div>
 
@@ -1884,6 +1951,44 @@ function ShiftWizardContent() {
           </div>
         )}
       </ModalDialog>
+      {/* MODAL: NẠP / XEM NHANH DỮ LIỆU BÃI NGAY TẠI BƯỚC 3 (KHÔNG MẤT TRẠNG THÁI CẮT CA) */}
+      <ModalDialog
+        open={yardUploadModalOpen}
+        onClose={() => setYardUploadModalOpen(false)}
+        title="Nạp / Xem Dữ liệu Bãi (2 Tàu)"
+        description="Tải file Excel Tàu 1 & Tàu 2 trực tiếp tại đây mà không làm mất lịch đang cắt. Bấm vào badge số lượng trên từng Line để xem bảng chi tiết 5 cột."
+        className="w-[min(96vw,56rem)]"
+      >
+        <div className="space-y-4">
+          <YardVesselUploaderGrid
+            compact
+            onUploaded={(data) =>
+              showToast(
+                `Đã nạp Tàu ${data.vessel_slot} (${data.vessel_name}): ${data.containers.length} cont hợp lệ.`
+              )
+            }
+            onCleared={(slot) => showToast(`Đã xóa dữ liệu Tàu ${slot}.`)}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <Link
+              href="/du-lieu-bai"
+              className="text-xs font-bold text-indigo-700 hover:text-indigo-900 underline underline-offset-2"
+            >
+              Mở trang thống kê đầy đủ Dữ liệu Bãi (2 Tàu) →
+            </Link>
+            <Button onClick={() => setYardUploadModalOpen(false)}>Đóng & Quay lại Bước 3</Button>
+          </div>
+        </div>
+      </ModalDialog>
+
+      {/* MODAL: BẢNG CHI TIẾT 5 CỘT KHI BẤM VÀO BADGE SỐ LƯỢNG CONTAINER TRÊN LINE */}
+      <YardLineDetailModal
+        open={Boolean(yardDetailLineCode)}
+        lineCode={yardDetailLineCode}
+        uploads={yardUploads}
+        initialViewFilter="combined"
+        onClose={() => setYardDetailLineCode(null)}
+      />
     </div>
   );
 }

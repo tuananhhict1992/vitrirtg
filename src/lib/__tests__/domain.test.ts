@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import * as XLSX from "xlsx";
 import {
   aggregateProductivityForMonths,
   ALLOWED_CROSS_DUAL_PAIRS,
@@ -24,6 +25,15 @@ import {
 import { SEED_ACCOUNTS, SEED_LINE_VEHICLES, SEED_PERIOD_PRESETS, SEED_STAFF } from "../seed-data";
 import { hashAccountPassword } from "../auth-crypto";
 import { extractPlainTextFromNote, sanitizeShiftNoteHtml } from "../note-format";
+import {
+  getContainersForLine,
+  getYardDensityTone,
+  normalizeYardBlock,
+  parseYardExcelBuffer,
+  parseYardTimestamp,
+  sortYardContainers,
+  summarizeYardUploads,
+} from "../yard-parser";
 import type { MonthlyProductivity } from "@/types/rtg";
 
 describe("1. Quy tắc nhân sự đặc thù (Lê Ngọc Cường -> Ca Ngày, T2–T6, mặc định B12)", () => {
@@ -684,5 +694,144 @@ describe("8. Thống kê lịch sử ca: Trực 2 line & Trực B11/B12", () => 
     assert.equal(cuongB12.total_count, 1);
     assert.equal(cuongB12.b11_count, 0);
     assert.equal(cuongB12.b12_count, 1);
+  });
+});
+
+describe("9. Dữ liệu Bãi (2 Tàu): Đọc Excel, lọc AD=Y, chuẩn hóa BLOCK & sắp xếp 5 cột", () => {
+  it("Chuẩn hóa mã Line (BLOCK) đúng padding 2 chữ số và parse đúng ARR_TS kiểu Mỹ + Excel serial", () => {
+    assert.equal(normalizeYardBlock("A1"), "A01");
+    assert.equal(normalizeYardBlock("A9"), "A09");
+    assert.equal(normalizeYardBlock("B2"), "B02");
+    assert.equal(normalizeYardBlock(" a04 "), "A04");
+    assert.equal(normalizeYardBlock("A16"), "A16");
+    assert.equal(normalizeYardBlock("d1"), "D01");
+    assert.equal(normalizeYardBlock(""), "");
+
+    const tsAm = parseYardTimestamp("12/26/2026 1:51:20 AM");
+    assert.equal(tsAm.display, "26/12/2026 01:51");
+    assert.ok(tsAm.ms !== null);
+
+    const tsMidnight = parseYardTimestamp("12/26/2026 12:15:00 AM");
+    assert.equal(tsMidnight.display, "26/12/2026 00:15");
+    assert.ok(tsMidnight.ms! < tsAm.ms!);
+
+    const tsNoon = parseYardTimestamp("12/26/2026 12:05:00 PM");
+    assert.equal(tsNoon.display, "26/12/2026 12:05");
+    assert.ok(tsNoon.ms! > tsAm.ms!);
+
+    assert.equal(getYardDensityTone(15), "low");
+    assert.equal(getYardDensityTone(55), "medium");
+    assert.equal(getYardDensityTone(80), "high");
+  });
+
+  it("Đọc workbook Excel (cột E, O, S, T, U, AD): lọc AD='Y', giữ số 0 đầu LOCATION, tách 24 Line & Khu vực khác, sort Vị trí/Thời gian", () => {
+    const buildHeader = () => {
+      const row = new Array<string>(30).fill("");
+      row[4] = "CONTAINERNO"; // E
+      row[14] = "DISCH_PORT"; // O
+      row[18] = "BLOCK"; // S
+      row[19] = "LOCATION"; // T
+      row[20] = "ARR_TS"; // U
+      row[29] = "NOTIN_LOADLIST_FLG"; // AD
+      return row;
+    };
+
+    const makeRow = (
+      cntr: string,
+      pod: string,
+      block: string,
+      loc: string,
+      arrTs: string,
+      notInLoadlist: string
+    ) => {
+      const row = new Array<string>(30).fill("");
+      row[4] = cntr;
+      row[14] = pod;
+      row[18] = block;
+      row[19] = loc;
+      row[20] = arrTs;
+      row[29] = notInLoadlist;
+      return row;
+    };
+
+    const sheet1Rows = [
+      buildHeader(),
+      // Hợp lệ: A1 -> A01, LOCATION giữ số 0 đầu '0510203', CONTAINERNO có space cuối
+      makeRow("BEAU2061996 ", " VNHPH ", "A1", "0510203", "12/26/2026 1:51:20 AM", "N"),
+      // Hợp lệ: a01 -> A01, thời gian sớm hơn nhưng LOCATION lớn hơn
+      makeRow("MSCU1234567", "SGSIN", " a01 ", "0610101", "12/25/2026 11:20:00 PM", ""),
+      // BỊ LOẠI BỎ vì AD = 'Y'
+      makeRow("EXCL9999999", "HKHKG", "A1", "0110101", "12/26/2026 2:00:00 AM", "Y"),
+      // Block ngoài A01–B12: A16 -> đưa vào otherBlocks
+      makeRow("OOLU5555555", "CNSHA", "A16", "0210302", "12/26/2026 3:10:00 AM", "N"),
+    ];
+
+    const wb1 = XLSX.utils.book_new();
+    const ws1 = XLSX.utils.aoa_to_sheet(sheet1Rows);
+    // Force string cell type on LOCATION so leading zeros stay string in test workbook
+    ws1["T2"].t = "s";
+    ws1["T3"].t = "s";
+    ws1["T4"].t = "s";
+    ws1["T5"].t = "s";
+    XLSX.utils.book_append_sheet(wb1, ws1, "Sheet1");
+    const buf1 = XLSX.write(wb1, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+
+    const v1 = parseYardExcelBuffer({
+      arrayBuffer: buf1,
+      fileName: "SITC_HAI_PHONG.xls",
+      vesselSlot: 1,
+    });
+
+    assert.equal(v1.vessel_name, "SITC_HAI_PHONG");
+    assert.equal(v1.total_raw_rows, 4);
+    assert.equal(v1.filtered_out_count, 1);
+    assert.equal(v1.containers.length, 3);
+    assert.equal(v1.containers[0].container_no, "BEAU2061996");
+    assert.equal(v1.containers[0].disch_port, "VNHPH");
+    assert.equal(v1.containers[0].block, "A01");
+    assert.equal(v1.containers[0].location, "0510203");
+
+    // Tàu 2 có 1 cont ở A01
+    const sheet2Rows = [
+      buildHeader(),
+      makeRow("TGHU8888888", "KRPUS", "A01", "0310102", "12/26/2026 4:00:00 AM", "N"),
+    ];
+    const wb2 = XLSX.utils.book_new();
+    const ws2 = XLSX.utils.aoa_to_sheet(sheet2Rows);
+    ws2["T2"].t = "s";
+    XLSX.utils.book_append_sheet(wb2, ws2, "Sheet1");
+    const buf2 = XLSX.write(wb2, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+
+    const v2 = parseYardExcelBuffer({
+      arrayBuffer: buf2,
+      fileName: "COSCO_STAR.xlsx",
+      vesselSlot: 2,
+      vesselName: "COSCO STAR",
+    });
+
+    const uploads = { vessel1: v1, vessel2: v2 };
+    const summaryCombined = summarizeYardUploads(uploads, "combined");
+    assert.equal(summaryCombined.vessel1Total, 3);
+    assert.equal(summaryCombined.vessel2Total, 1);
+    assert.equal(summaryCombined.combinedTotal, 4);
+    assert.equal(summaryCombined.standardLines["A01"].vessel1Count, 2);
+    assert.equal(summaryCombined.standardLines["A01"].vessel2Count, 1);
+    assert.equal(summaryCombined.standardLines["A01"].totalCount, 3);
+    assert.equal(summaryCombined.otherBlocks.length, 1);
+    assert.equal(summaryCombined.otherBlocks[0].lineCode, "A16");
+
+    // Kiểm tra sort Vị trí (T) & Thời gian (U) cho Line A01
+    const a01Items = getContainersForLine(uploads, "A01", "combined");
+    const byLocAsc = sortYardContainers(a01Items, "location", "asc");
+    assert.deepEqual(
+      byLocAsc.map((x) => x.location),
+      ["0310102", "0510203", "0610101"]
+    );
+
+    const byTimeAsc = sortYardContainers(a01Items, "time", "asc");
+    assert.deepEqual(
+      byTimeAsc.map((x) => x.container_no),
+      ["MSCU1234567", "BEAU2061996", "TGHU8888888"]
+    );
   });
 });

@@ -158,3 +158,36 @@ export interface FatigueWarning {
   type: "over_24h" | "consecutive_nights";
   message: string;
 }
+
+export type VesselSlot = 1 | 2;
+export type YardViewFilter = "vessel_1" | "vessel_2" | "combined";
+
+export interface YardContainerItem {
+  id: string;
+  vessel_slot: VesselSlot;
+  vessel_name: string;
+  block: string; // Cột S (BLOCK) đã chuẩn hóa: A01..B12, A16, ...
+  raw_block: string;
+  location: string; // Cột T (LOCATION) giữ nguyên số 0 đầu, VD "0510203"
+  arr_ts_raw: string; // Cột U (ARR_TS) gốc
+  arr_ts_ms: number | null; // Timestamp (ms) để sắp xếp chuẩn theo thời gian thực
+  arr_ts_display: string; // DD/MM/YYYY HH:mm
+  container_no: string; // Cột E (CONTAINERNO) đã trim
+  disch_port: string; // Cột O (DISCH_PORT) đã trim
+}
+
+export interface YardUploadSlotData {
+  vessel_slot: VesselSlot;
+  vessel_name: string;
+  file_name: string;
+  total_raw_rows: number;
+  filtered_out_count: number; // Số dòng bị loại do NOTIN_LOADLIST_FLG === 'Y'
+  containers: YardContainerItem[];
+  uploaded_by?: string | null;
+  uploaded_at: string;
+}
+
+export interface YardUploadsState {
+  vessel1: YardUploadSlotData | null;
+  vessel2: YardUploadSlotData | null;
+}

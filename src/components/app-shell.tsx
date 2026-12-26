@@ -10,6 +10,7 @@ import {
   History,
   Home,
   KeyRound,
+  Layers,
   LogIn,
   LogOut,
   Settings,
@@ -27,7 +28,8 @@ const NAV_ITEMS = [
   { href: "/", label: "Trang chủ", mobileLabel: "Trang chủ", icon: Home },
   { href: "/cat-ca", label: "Cắt Ca", mobileLabel: "Cắt ca", icon: CalendarCheck2 },
   { href: "/lich-su", label: "Lịch sử Ca", mobileLabel: "Lịch sử", icon: History },
-  { href: "/san-luong", label: "Thống kê Sản lượng", mobileLabel: "Thống kê", icon: BarChart3 },
+  { href: "/du-lieu-bai", label: "Dữ liệu Bãi (2 Tàu)", mobileLabel: "Dữ liệu bãi", icon: Layers },
+  { href: "/san-luong", label: "Thống kê Sản lượng", mobileLabel: "Sản lượng", icon: BarChart3 },
   { href: "/cai-dat", label: "Cài đặt Hệ thống", mobileLabel: "Cài đặt", icon: Settings },
 ];
 
@@ -35,6 +37,7 @@ const BREADCRUMB_MAP: Record<string, string> = {
   "/": "Tổng quan",
   "/cat-ca": "Cắt Ca Trực Phương Tiện",
   "/lich-su": "Lịch Sử Các Ca Đã Cắt",
+  "/du-lieu-bai": "Dữ Liệu Bãi (2 Tàu)",
   "/san-luong": "Thống Kê Sản Lượng",
   "/cai-dat": "Cài Đặt Hệ Thống",
 };
@@ -327,8 +330,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         aria-label="Điều hướng di động"
         className="mobile-bottom-nav lg:hidden fixed inset-x-0 bottom-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-4px_20px_rgba(15,23,42,0.06)]"
       >
-        <div className="grid grid-cols-4 gap-1 max-w-lg mx-auto pt-1.5">
-          {[NAV_ITEMS[0], NAV_ITEMS[1], NAV_ITEMS[3], NAV_ITEMS[4]].map((item) => {
+        <div className="grid grid-cols-5 gap-0.5 max-w-lg mx-auto pt-1.5">
+          {[NAV_ITEMS[0], NAV_ITEMS[1], NAV_ITEMS[3], NAV_ITEMS[4], NAV_ITEMS[5]].map((item) => {
             const active =
               pathname === item.href || (item.href === "/cat-ca" && pathname === "/lich-su");
             const Icon = item.icon;

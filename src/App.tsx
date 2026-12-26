@@ -6,6 +6,7 @@ import HomePage from "@/app/page";
 import CatCaPage from "@/app/cat-ca/page";
 import LichSuPage from "@/app/lich-su/page";
 import SanLuongPage from "@/app/san-luong/page";
+import DuLieuBaiPage from "@/app/du-lieu-bai/page";
 import SettingsPage from "@/app/cai-dat/page";
 
 function PageSwitch() {
@@ -18,6 +19,8 @@ function PageSwitch() {
       return <LichSuPage />;
     case "/san-luong":
       return <SanLuongPage />;
+    case "/du-lieu-bai":
+      return <DuLieuBaiPage />;
     case "/cai-dat":
       return <SettingsPage />;
     case "/":

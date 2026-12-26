@@ -27,13 +27,42 @@ import type {
   TeamCode,
   UserRole,
   UserSession,
+  VesselSlot,
+  YardContainerItem,
+  YardUploadSlotData,
+  YardUploadsState,
 } from "@/types/rtg";
 
 const STORAGE_KEYS = {
   SESSION: "rtg_ops_session_v1",
   DEFAULT_TEAM: "rtg_ops_default_team_v1",
   DEMO_DB: "rtg_ops_demo_db_v1",
+  YARD_UPLOADS: "rtg_ops_yard_uploads_v1",
 };
+
+function loadLocalYardUploads(): YardUploadsState {
+  if (typeof window === "undefined") return { vessel1: null, vessel2: null };
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.YARD_UPLOADS);
+    if (!raw) return { vessel1: null, vessel2: null };
+    const parsed = JSON.parse(raw) as Partial<YardUploadsState>;
+    return {
+      vessel1: parsed.vessel1 ?? null,
+      vessel2: parsed.vessel2 ?? null,
+    };
+  } catch {
+    return { vessel1: null, vessel2: null };
+  }
+}
+
+function persistLocalYardUploads(next: YardUploadsState) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.YARD_UPLOADS, JSON.stringify(next));
+  } catch {
+    // Ignore localStorage quota overflow gracefully
+  }
+}
 
 interface DemoDbShape {
   accounts: AppAccount[];
@@ -150,6 +179,7 @@ interface RtgStoreValue {
   monthlyProductivity: MonthlyProductivity[];
   productivityBatches: ProductivityBatch[];
   shiftNoteSettings: ShiftNoteSettings;
+  yardUploads: YardUploadsState;
   syncNotice: string | null;
 
   signInWithAccount: (username: string, password: string) => Promise<{ error?: string }>;
@@ -203,6 +233,11 @@ interface RtgStoreValue {
   // Shift note settings (for PNG export)
   saveShiftNoteSettings: (settings: ShiftNoteSettings) => Promise<void>;
 
+  // Yard uploads (2 independent vessels)
+  saveYardUpload: (data: YardUploadSlotData) => Promise<void>;
+  clearYardUpload: (slot: VesselSlot) => Promise<void>;
+  renameYardVessel: (slot: VesselSlot, vesselName: string) => Promise<void>;
+
   // Productivity
   commitProductivityBatch: (params: {
     year: number;
@@ -223,6 +258,7 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<UserSession | null>(null);
   const [defaultTeam, setDefaultTeamState] = useState<TeamCode>("CA_1");
   const [db, setDb] = useState<DemoDbShape>(() => createInitialDemoDb());
+  const [yardUploads, setYardUploads] = useState<YardUploadsState>(() => loadLocalYardUploads());
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const setDbAndPersist = useCallback(
@@ -242,7 +278,7 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
     const supabase = getSupabaseBrowserClient();
     if (!supabase) return false;
     try {
-      const [staffRes, presetRes, vehicleRes, shiftRes, prodRes, batchRes, settingsRes, accountsRes] = await Promise.all([
+      const [staffRes, presetRes, vehicleRes, shiftRes, prodRes, batchRes, settingsRes, accountsRes, yardRes] = await Promise.all([
         supabase.from("rtg_ops_staff").select("*").order("full_name", { ascending: true }),
         supabase.from("rtg_ops_period_presets").select("*"),
         supabase.from("rtg_ops_line_vehicles").select("*").order("line_code", { ascending: true }),
@@ -251,6 +287,7 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
         supabase.from("rtg_ops_productivity_batches").select("*").order("created_at", { ascending: false }).limit(30),
         supabase.from("rtg_ops_settings").select("*").eq("key", "shift_notes").maybeSingle(),
         supabase.from("rtg_ops_accounts").select("*").order("created_at", { ascending: true }),
+        supabase.from("rtg_ops_yard_uploads").select("*"),
       ]);
 
       if (staffRes.error || vehicleRes.error) {
@@ -270,6 +307,36 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
         : DEFAULT_SHIFT_NOTE_SETTINGS;
 
       const remoteAccounts = (accountsRes.data as AppAccount[] | null) ?? [];
+
+      if (!yardRes.error && Array.isArray(yardRes.data)) {
+        const nextYard: YardUploadsState = { vessel1: null, vessel2: null };
+        for (const row of yardRes.data as Array<{
+          vessel_slot: number;
+          vessel_name: string;
+          file_name: string;
+          total_raw_rows: number;
+          filtered_out_count: number;
+          containers_json: YardContainerItem[];
+          uploaded_by?: string | null;
+          uploaded_at: string;
+        }>) {
+          const slot: VesselSlot = row.vessel_slot === 2 ? 2 : 1;
+          const mapped: YardUploadSlotData = {
+            vessel_slot: slot,
+            vessel_name: row.vessel_name || `Tàu ${slot}`,
+            file_name: row.file_name || "",
+            total_raw_rows: Number(row.total_raw_rows) || 0,
+            filtered_out_count: Number(row.filtered_out_count) || 0,
+            containers: Array.isArray(row.containers_json) ? row.containers_json : [],
+            uploaded_by: row.uploaded_by ?? null,
+            uploaded_at: row.uploaded_at || new Date().toISOString(),
+          };
+          if (slot === 1) nextYard.vessel1 = mapped;
+          else nextYard.vessel2 = mapped;
+        }
+        setYardUploads(nextYard);
+        persistLocalYardUploads(nextYard);
+      }
 
       setDb({
         accounts: remoteAccounts.length > 0 ? remoteAccounts : SEED_ACCOUNTS,
@@ -1212,6 +1279,98 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
     [db.productivityBatches, session?.mode, setDbAndPersist]
   );
 
+  const saveYardUpload = useCallback(
+    async (data: YardUploadSlotData) => {
+      const payload: YardUploadSlotData = {
+        ...data,
+        uploaded_by: session?.id ?? null,
+        uploaded_at: data.uploaded_at || new Date().toISOString(),
+      };
+
+      setYardUploads((prev) => {
+        const next: YardUploadsState =
+          payload.vessel_slot === 1
+            ? { ...prev, vessel1: payload }
+            : { ...prev, vessel2: payload };
+        persistLocalYardUploads(next);
+        return next;
+      });
+
+      if (session?.mode === "supabase") {
+        const supabase = getSupabaseBrowserClient();
+        if (supabase) {
+          await supabase.from("rtg_ops_yard_uploads").upsert(
+            {
+              vessel_slot: payload.vessel_slot,
+              vessel_name: payload.vessel_name,
+              file_name: payload.file_name,
+              total_raw_rows: payload.total_raw_rows,
+              filtered_out_count: payload.filtered_out_count,
+              containers_json: payload.containers,
+              uploaded_by: payload.uploaded_by,
+              uploaded_at: payload.uploaded_at,
+            },
+            { onConflict: "vessel_slot" }
+          );
+        }
+      }
+    },
+    [session?.id, session?.mode]
+  );
+
+  const clearYardUpload = useCallback(
+    async (slot: VesselSlot) => {
+      setYardUploads((prev) => {
+        const next: YardUploadsState =
+          slot === 1 ? { ...prev, vessel1: null } : { ...prev, vessel2: null };
+        persistLocalYardUploads(next);
+        return next;
+      });
+
+      if (session?.mode === "supabase") {
+        const supabase = getSupabaseBrowserClient();
+        if (supabase) {
+          await supabase.from("rtg_ops_yard_uploads").delete().eq("vessel_slot", slot);
+        }
+      }
+    },
+    [session?.mode]
+  );
+
+  const renameYardVessel = useCallback(
+    async (slot: VesselSlot, vesselName: string) => {
+      const trimmed = vesselName.trim() || `Tàu ${slot}`;
+      let updatedSlot: YardUploadSlotData | null = null;
+      setYardUploads((prev) => {
+        const current = slot === 1 ? prev.vessel1 : prev.vessel2;
+        if (!current) return prev;
+        updatedSlot = {
+          ...current,
+          vessel_name: trimmed,
+          containers: current.containers.map((c) => ({ ...c, vessel_name: trimmed })),
+        };
+        const next: YardUploadsState =
+          slot === 1 ? { ...prev, vessel1: updatedSlot } : { ...prev, vessel2: updatedSlot };
+        persistLocalYardUploads(next);
+        return next;
+      });
+
+      if (session?.mode === "supabase" && updatedSlot) {
+        const supabase = getSupabaseBrowserClient();
+        if (supabase) {
+          await supabase
+            .from("rtg_ops_yard_uploads")
+            .update({
+              vessel_name: trimmed,
+              containers_json: (updatedSlot as YardUploadSlotData).containers,
+            })
+            .eq("vessel_slot", slot);
+        }
+      }
+    },
+    [session?.mode]
+  );
+
   const resetDemoData = useCallback(() => {
     const fresh = createInitialDemoDb();
     setDb(fresh);
@@ -1233,6 +1392,7 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
       monthlyProductivity: db.monthlyProductivity,
       productivityBatches: db.productivityBatches,
       shiftNoteSettings: db.shiftNoteSettings,
+      yardUploads,
       syncNotice,
       signInWithAccount,
       signInWithSupabase,
@@ -1252,6 +1412,9 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
       saveShift,
       deleteShift,
       saveShiftNoteSettings,
+      saveYardUpload,
+      clearYardUpload,
+      renameYardVessel,
       commitProductivityBatch,
       undoProductivityBatch,
       resetDemoData,
@@ -1263,6 +1426,7 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
       isAdmin,
       defaultTeam,
       db,
+      yardUploads,
       syncNotice,
       signInWithAccount,
       signInWithSupabase,
@@ -1282,6 +1446,9 @@ export function RtgStoreProvider({ children }: { children: React.ReactNode }) {
       saveShift,
       deleteShift,
       saveShiftNoteSettings,
+      saveYardUpload,
+      clearYardUpload,
+      renameYardVessel,
       commitProductivityBatch,
       undoProductivityBatch,
       resetDemoData,

@@ -8,6 +8,7 @@ import {
   CalendarCheck2,
   CalendarDays,
   History,
+  Layers,
   LogOut,
   Settings,
   Truck,
@@ -15,11 +16,13 @@ import {
 } from "lucide-react";
 import { useRtgStore } from "@/context/rtg-store";
 import { formatDateDDMMYYYY, formatDateISO, formatVietnameseFullDate, TEAM_LABELS } from "@/lib/domain";
+import { summarizeYardUploads } from "@/lib/yard-parser";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 
 export default function HomePage() {
-  const { session, isAdmin, defaultTeam, staff, lineVehicles, shifts, signOut } = useRtgStore();
+  const { session, isAdmin, defaultTeam, staff, lineVehicles, shifts, yardUploads, signOut } = useRtgStore();
+  const yardSummary = summarizeYardUploads(yardUploads, "combined");
   const todayIso = formatDateISO(new Date());
   const activeVehicles = lineVehicles.filter((v) => v.vehicle_status === "active").length;
   const activeStaffCount = staff.filter((s) => s.is_active).length;
@@ -88,28 +91,28 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* 3 Primary Large Action Cards */}
-      <section aria-label="Chức năng chính" className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* 4 Primary Large Action Cards (2x2 on Mobile/Tablet, 4 balanced cards on PC) */}
+      <section aria-label="Chức năng chính" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: Cắt Ca */}
         <Link
           href="/cat-ca"
-          className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#1967D2] to-[#124CB0] p-6 text-white shadow-md hover:shadow-xl transition-all active:scale-[0.99] flex flex-col justify-between min-h-44"
+          className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#1967D2] to-[#124CB0] p-5 sm:p-6 text-white shadow-md hover:shadow-xl transition-all active:scale-[0.99] flex flex-col justify-between min-h-44"
         >
-          <div className="flex items-start justify-between gap-3">
-            <div className="h-14 w-14 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center">
+          <div className="flex items-start justify-between gap-2">
+            <div className="h-13 w-13 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center">
               <CalendarCheck2 className="h-7 w-7" aria-hidden="true" />
             </div>
-            <span className="rounded-full bg-white/15 px-3 py-1 text-xs font-bold">
-              4 Bước • Xuất PNG
+            <span className="rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold">
+              4 Bước • PNG
             </span>
           </div>
-          <div className="mt-6">
-            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight flex items-center justify-between">
+          <div className="mt-5">
+            <h2 className="text-xl font-extrabold tracking-tight flex items-center justify-between gap-2">
               <span>Cắt Ca</span>
-              <ArrowRight className="h-6 w-6 transition-transform group-hover:translate-x-1" aria-hidden="true" />
+              <ArrowRight className="h-5 w-5 shrink-0 transition-transform group-hover:translate-x-1" aria-hidden="true" />
             </h2>
-            <p className="mt-1 text-sm text-blue-100">
-              Điểm danh, phân bổ Line A01–B12, đổi chỗ nhanh & xuất ảnh gửi Zalo.
+            <p className="mt-1 text-xs sm:text-sm text-blue-100">
+              Điểm danh, phân bổ Line A01–B12, đổi chỗ nhanh & xuất ảnh Zalo.
             </p>
           </div>
         </Link>
@@ -117,47 +120,71 @@ export default function HomePage() {
         {/* Card 2: Thống kê Sản lượng */}
         <Link
           href="/san-luong"
-          className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0F8C8C] to-[#0B6A73] p-6 text-white shadow-md hover:shadow-xl transition-all active:scale-[0.99] flex flex-col justify-between min-h-44"
+          className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0F8C8C] to-[#0B6A73] p-5 sm:p-6 text-white shadow-md hover:shadow-xl transition-all active:scale-[0.99] flex flex-col justify-between min-h-44"
         >
-          <div className="flex items-start justify-between gap-3">
-            <div className="h-14 w-14 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center">
+          <div className="flex items-start justify-between gap-2">
+            <div className="h-13 w-13 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center">
               <BarChart3 className="h-7 w-7" aria-hidden="true" />
             </div>
-            <span className="rounded-full bg-white/15 px-3 py-1 text-xs font-bold">
-              AI OCR • Keep MAX
+            <span className="rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold">
+              AI OCR • MAX
             </span>
           </div>
-          <div className="mt-6">
-            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight flex items-center justify-between">
+          <div className="mt-5">
+            <h2 className="text-xl font-extrabold tracking-tight flex items-center justify-between gap-2">
               <span>Thống kê Sản lượng</span>
-              <ArrowRight className="h-6 w-6 transition-transform group-hover:translate-x-1" aria-hidden="true" />
+              <ArrowRight className="h-5 w-5 shrink-0 transition-transform group-hover:translate-x-1" aria-hidden="true" />
             </h2>
-            <p className="mt-1 text-sm text-teal-100">
+            <p className="mt-1 text-xs sm:text-sm text-teal-100">
               Quét ảnh bảng tuần, lọc Tháng / Quý / 6 Tháng & tổng năm T10–T9.
             </p>
           </div>
         </Link>
 
-        {/* Card 3: Cài đặt */}
+        {/* Card 3: Dữ liệu Bãi (2 Tàu) */}
         <Link
-          href="/cai-dat"
-          className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#334155] to-[#1E293B] p-6 text-white shadow-md hover:shadow-xl transition-all active:scale-[0.99] flex flex-col justify-between min-h-44"
+          href="/du-lieu-bai"
+          className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#4F46E5] to-[#3730A3] p-5 sm:p-6 text-white shadow-md hover:shadow-xl transition-all active:scale-[0.99] flex flex-col justify-between min-h-44"
         >
-          <div className="flex items-start justify-between gap-3">
-            <div className="h-14 w-14 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center">
-              <Settings className="h-7 w-7" aria-hidden="true" />
+          <div className="flex items-start justify-between gap-2">
+            <div className="h-13 w-13 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center">
+              <Layers className="h-7 w-7" aria-hidden="true" />
             </div>
-            <span className="rounded-full bg-white/15 px-3 py-1 text-xs font-bold">
-              4 Mục Quản Trị
+            <span className="rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold">
+              {yardSummary.hasAnyData ? `${yardSummary.combinedTotal} cont` : "2 Tàu • Excel"}
             </span>
           </div>
-          <div className="mt-6">
-            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight flex items-center justify-between">
-              <span>Cài đặt</span>
-              <ArrowRight className="h-6 w-6 transition-transform group-hover:translate-x-1" aria-hidden="true" />
+          <div className="mt-5">
+            <h2 className="text-xl font-extrabold tracking-tight flex items-center justify-between gap-2">
+              <span>Dữ liệu Bãi (2 Tàu)</span>
+              <ArrowRight className="h-5 w-5 shrink-0 transition-transform group-hover:translate-x-1" aria-hidden="true" />
             </h2>
-            <p className="mt-1 text-sm text-slate-200">
-              Nhân sự 3 ca (Excel), định biên 15 ngày, vị trí xe & ghi chú xuất PNG.
+            <p className="mt-1 text-xs sm:text-sm text-indigo-100">
+              Thống kê container từng Line A01–B12, lọc Loadlist & tra cứu chi tiết.
+            </p>
+          </div>
+        </Link>
+
+        {/* Card 4: Cài đặt */}
+        <Link
+          href="/cai-dat"
+          className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#334155] to-[#1E293B] p-5 sm:p-6 text-white shadow-md hover:shadow-xl transition-all active:scale-[0.99] flex flex-col justify-between min-h-44"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="h-13 w-13 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center">
+              <Settings className="h-7 w-7" aria-hidden="true" />
+            </div>
+            <span className="rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold">
+              Quản Trị
+            </span>
+          </div>
+          <div className="mt-5">
+            <h2 className="text-xl font-extrabold tracking-tight flex items-center justify-between gap-2">
+              <span>Cài đặt</span>
+              <ArrowRight className="h-5 w-5 shrink-0 transition-transform group-hover:translate-x-1" aria-hidden="true" />
+            </h2>
+            <p className="mt-1 text-xs sm:text-sm text-slate-200">
+              Nhân sự 3 ca (Excel), định biên 15 ngày, vị trí xe & ghi chú PNG.
             </p>
           </div>
         </Link>

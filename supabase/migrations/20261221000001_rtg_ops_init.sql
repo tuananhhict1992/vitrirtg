@@ -153,6 +153,20 @@ ALTER TABLE public.rtg_ops_monthly_productivity
 CREATE INDEX IF NOT EXISTS idx_rtg_ops_monthly_prod_ym ON public.rtg_ops_monthly_productivity(year, month);
 
 -- ----------------------------------------------------------------------------
+-- 7b. Dữ liệu bãi 2 Tàu (rtg_ops_yard_uploads)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.rtg_ops_yard_uploads (
+  vessel_slot SMALLINT PRIMARY KEY CHECK (vessel_slot IN (1, 2)),
+  vessel_name TEXT NOT NULL DEFAULT '',
+  file_name TEXT NOT NULL DEFAULT '',
+  total_raw_rows INTEGER NOT NULL DEFAULT 0,
+  filtered_out_count INTEGER NOT NULL DEFAULT 0,
+  containers_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  uploaded_by UUID,
+  uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ----------------------------------------------------------------------------
 -- 8. Row Level Security (RLS) - chỉ người dùng đã đăng nhập Supabase Auth
 -- ----------------------------------------------------------------------------
 ALTER TABLE public.rtg_ops_staff ENABLE ROW LEVEL SECURITY;
@@ -164,6 +178,7 @@ ALTER TABLE public.rtg_ops_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.rtg_ops_accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.rtg_ops_productivity_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.rtg_ops_monthly_productivity ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.rtg_ops_yard_uploads ENABLE ROW LEVEL SECURITY;
 
 DO $$
 DECLARE
@@ -178,7 +193,8 @@ BEGIN
     'rtg_ops_settings',
     'rtg_ops_accounts',
     'rtg_ops_productivity_batches',
-    'rtg_ops_monthly_productivity'
+    'rtg_ops_monthly_productivity',
+    'rtg_ops_yard_uploads'
   ]
   LOOP
     EXECUTE format('DROP POLICY IF EXISTS "rtg_ops_auth_select_%1$s" ON public.%1$s', tbl);
